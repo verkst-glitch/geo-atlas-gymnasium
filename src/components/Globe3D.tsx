@@ -45,6 +45,7 @@ import {
 import { useLang } from '../i18n/LanguageContext';
 import { getLocalizedCountryName, getWmoWeatherInfo } from '../i18n/translations';
 import { WeatherPanel } from './WeatherPanel';
+import { GeoFactAssistant } from './GeoFactAssistant';
 
 interface Props {
   onReward: (xp: number, reason: string, badgeId?: string) => void;
@@ -1447,6 +1448,17 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           setLayer('weather');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
+      />
+
+      {/* FREE GUARDED AI COUNTRY & CONTINENT FACT ASSISTANT */}
+      <GeoFactAssistant
+        countryIsoId={selectedCountry.id}
+        countryNameDe={selectedCountry.name}
+        capitalName={selectedCountry.capital.split(' (')[0]}
+        continentDe={selectedCountry.continent}
+        climateZone={selectedCountry.climateZone}
+        capitalFact={selectedCountry.capitalFact}
+        historyFact={selectedCountry.historyFact}
       />
 
       {/* Scrollable A–Z Country Explorer Ribbon */}
