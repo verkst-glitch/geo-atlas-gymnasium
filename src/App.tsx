@@ -11,6 +11,7 @@ import { Forscherpass } from './components/Forscherpass';
 import { BADGES } from './data/gamesData';
 import { CURRICULUM_TOPICS, OPERATOREN_GUIDE } from './data/curriculum';
 import { renderTopicIcon } from './components/AtlasHome';
+import { useLang } from './i18n/LanguageContext';
 
 const STORAGE_KEY = 'geoatlas_gymnasium_progress_v1';
 
@@ -36,6 +37,7 @@ function loadProgress(): SavedState {
 }
 
 export default function App() {
+  const { t } = useLang();
   const [page, setPage] = useState<PageView>('globus');
   const [selectedTopicId, setSelectedTopicId] = useState('europa');
   const [methodTab, setMethodTab] = useState<MethodTab>('klima');
@@ -136,10 +138,8 @@ export default function App() {
             <section>
               <div className="section-head">
                 <div>
-                  <h2>Noch mehr zum Drehen, Ausprobieren &amp; Spielen</h2>
-                  <p>
-                    Springe direkt in unsere 3D-Simulatoren, interaktiven Methoden-Werkzeuge oder die Spiel-Arena!
-                  </p>
+                  <h2>{t('homeMoreTitle')}</h2>
+                  <p>{t('homeMoreSub')}</p>
                 </div>
               </div>
 
@@ -148,10 +148,10 @@ export default function App() {
                   <div className="topic-icon-box" style={{ background: '#c84b31' }}>
                     <Flame size={21} />
                   </div>
-                  <h3>3D-Vulkan &amp; Erde</h3>
-                  <p>Vulkanausbruch starten, Vulkan &amp; Erde in 3D aufschneiden und Schichten erforschen!</p>
+                  <h3>{t('cardVolcanoTitle')}</h3>
+                  <p>{t('cardVolcanoDesc')}</p>
                   <div className="topic-meta">
-                    <span>3D-Simulator öffnen</span>
+                    <span>{t('cardVolcanoCta')}</span>
                     <ArrowRight size={16} />
                   </div>
                 </button>
@@ -160,10 +160,10 @@ export default function App() {
                   <div className="topic-icon-box" style={{ background: '#d97706' }}>
                     <Sun size={21} />
                   </div>
-                  <h3>3D-Sonne &amp; Jahreszeiten</h3>
-                  <p>Steuere die geneigte Erde um die Sonne und sieh live, warum Sommer &amp; Winter entstehen.</p>
+                  <h3>{t('cardSeasonsTitle')}</h3>
+                  <p>{t('cardSeasonsDesc')}</p>
                   <div className="topic-meta">
-                    <span>Im 3D-Labor starten</span>
+                    <span>{t('cardSeasonsCta')}</span>
                     <ArrowRight size={16} />
                   </div>
                 </button>
@@ -172,10 +172,10 @@ export default function App() {
                   <div className="topic-icon-box" style={{ background: '#0f6b74' }}>
                     <Table2 size={21} />
                   </div>
-                  <h3>Tabellen-Werkstatt (10×)</h3>
-                  <p>Alle Gymnasium-Tabellen anklicken, Aufbau verstehen &amp; lernen, wie man darüber schreibt!</p>
+                  <h3>{t('cardTablesTitle')}</h3>
+                  <p>{t('cardTablesDesc')}</p>
                   <div className="topic-meta">
-                    <span>Tabellen &amp; Schreib-Trainer</span>
+                    <span>{t('cardTablesCta')}</span>
                     <ArrowRight size={16} />
                   </div>
                 </button>
@@ -184,10 +184,10 @@ export default function App() {
                   <div className="topic-icon-box" style={{ background: '#2e7d5b' }}>
                     <Thermometer size={21} />
                   </div>
-                  <h3>Methoden &amp; Spiel-Arena</h3>
-                  <p>Klimadiagramme, Maßstab-Lineal, Gradnetz, Höhenprofil, Quiz &amp; Klimazonen-Sortierer!</p>
+                  <h3>{t('cardMethodsTitle')}</h3>
+                  <p>{t('cardMethodsDesc')}</p>
                   <div className="topic-meta">
-                    <span>Methoden-Werkstatt</span>
+                    <span>{t('cardMethodsCta')}</span>
                     <ArrowRight size={16} />
                   </div>
                 </button>
@@ -198,23 +198,21 @@ export default function App() {
             <section>
               <div className="section-head">
                 <div>
-                  <h2>Lehrplan 6. &amp; 7. Klasse Gymnasium – Themen &amp; Tabellen</h2>
-                  <p>
-                    Alle wichtigen Schulbuch-Texte, Vergleichstabellen, Merksätze und Operatoren-Beispiele im Überblick:
-                  </p>
+                  <h2>{t('homeCurriculumTitle')}</h2>
+                  <p>{t('homeCurriculumSub')}</p>
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <button className="btn-ocean" onClick={() => handleNavigate('tabellen')}>
-                    <Table2 size={15} /> Alle 10 Tabellen verstehen
+                    <Table2 size={15} /> {t('btnAllTables')}
                   </button>
                   <button className="btn-outline" onClick={() => handleOpenMethod('massstab')}>
-                    <Ruler size={15} /> Maßstab-Lineal
+                    <Ruler size={15} /> {t('btnScaleRuler')}
                   </button>
                   <button className="btn-outline" onClick={() => handleOpenMethod('karten')}>
-                    <Layers size={15} /> Karten &amp; Höhenprofil
+                    <Layers size={15} /> {t('btnMapsProfile')}
                   </button>
                   <button className="btn-outline" onClick={() => handleNavigate('spiele')}>
-                    <Gamepad2 size={15} /> Spiel-Arena
+                    <Gamepad2 size={15} /> {t('btnGameArena')}
                   </button>
                 </div>
               </div>
@@ -248,10 +246,8 @@ export default function App() {
             <section className="atlas-card">
               <div className="section-head" style={{ marginBottom: '0.85rem' }}>
                 <div>
-                  <h2>So funktionieren Aufgaben im Gymnasium (Operatoren)</h2>
-                  <p>
-                    Mit diesen 5 Signalwörtern weißt du bei jeder Klassenarbeit und Aufgabe genau, wie man im Gymnasium antwortet:
-                  </p>
+                  <h2>{t('operatorenTitle')}</h2>
+                  <p>{t('operatorenSub')}</p>
                 </div>
               </div>
               <div className="table-wrap" style={{ marginBottom: 0 }}>
@@ -316,7 +312,7 @@ export default function App() {
       </main>
 
       <footer className="atlas-footer">
-        <strong>GeoAtlas 6/7</strong> – Interaktives 3D-Entdecker-Spiel für Geographie am deutschen Gymnasium (6. &amp; 7. Klasse) · Lokal &amp; werbefrei
+        <strong>GeoAtlas 6/7</strong> – {t('footerText')}
       </footer>
 
       {toast && (

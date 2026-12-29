@@ -11,6 +11,7 @@ import {
   Table2
 } from 'lucide-react';
 import { CURRICULUM_TOPICS, TableData } from '../data/curriculum';
+import { useLang } from '../i18n/LanguageContext';
 
 interface Props {
   onReward: (xp: number, reason: string, badgeId?: string) => void;
@@ -149,6 +150,7 @@ const WRITE_CHECK_QUESTIONS = [
 ];
 
 export const TabellenLab: React.FC<Props> = ({ onReward, onOpenTopic }) => {
+  const { t } = useLang();
   const allTables: EnrichedTable[] = useMemo(() => {
     const list: EnrichedTable[] = [];
     CURRICULUM_TOPICS.forEach((topic) => {
@@ -220,11 +222,8 @@ export const TabellenLab: React.FC<Props> = ({ onReward, onOpenTopic }) => {
       {/* Intro Header */}
       <div className="section-head" style={{ marginBottom: 0 }}>
         <div>
-          <h2>Tabellen-Werkstatt: Verstehen, Lesen &amp; Schreiben (6./7. Klasse)</h2>
-          <p>
-            Im deutschen Gymnasium sind Tabellen überall – im Schulbuch, im Atlas und in fast jeder Klassenarbeit!
-            Hier lernst du, <strong>wie Tabellen aufgebaut sind</strong>, <strong>was alle 10 wichtigen Lehrplan-Tabellen bedeuten</strong> und <strong>wie man starke Sätze daraus schreibt</strong>.
-          </p>
+          <h2>{t('tabellenTitle')}</h2>
+          <p>{t('tabellenSub')}</p>
         </div>
       </div>
 

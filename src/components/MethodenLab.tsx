@@ -4,6 +4,7 @@ import { KlimadiagrammLab } from './KlimadiagrammLab';
 import { MassstabLab } from './MassstabLab';
 import { GradnetzLab } from './GradnetzLab';
 import { KartenProfilLab } from './KartenProfilLab';
+import { useLang } from '../i18n/LanguageContext';
 
 export type MethodTab = 'klima' | 'massstab' | 'gradnetz' | 'karten';
 
@@ -14,15 +15,14 @@ interface Props {
 }
 
 export const MethodenLab: React.FC<Props> = ({ activeTab, onTabChange, onReward }) => {
+  const { t } = useLang();
+
   return (
     <div>
       <div className="section-head">
         <div>
-          <h2>Interaktive Methoden-Werkstatt (Gymnasium 6/7)</h2>
-          <p>
-            Hier trainierst du genau die Werkzeuge, die im deutschen Gymnasium in Klassenarbeiten
-            und im Atlas-Unterricht am wichtigsten sind!
-          </p>
+          <h2>{t('methodenTitle')}</h2>
+          <p>{t('methodenSub')}</p>
         </div>
       </div>
 

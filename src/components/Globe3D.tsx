@@ -36,6 +36,15 @@ import {
   GlobeLayer,
   loadRealEarthTextures
 } from '../utils/earthTextures';
+import {
+  fetchGlobalWeatherHubs,
+  GlobeWeatherHub,
+  tempToColor,
+  WEATHER_HUB_IDS
+} from '../utils/weatherApi';
+import { useLang } from '../i18n/LanguageContext';
+import { getLocalizedCountryName, getWmoWeatherInfo } from '../i18n/translations';
+import { WeatherPanel } from './WeatherPanel';
 
 interface Props {
   onReward: (xp: number, reason: string, badgeId?: string) => void;
@@ -47,7 +56,6 @@ type GlobeMode = 'countries' | 'highlights' | 'search';
 const GLOBE_RADIUS = 2.12;
 const LABEL_POOL_SIZE = 28;
 
-// Well-known anchor countries prioritized when zoomed all the way out
 const PRIORITY_IDS = new Set([
   'de', 'fr', 'gb', 'es', 'it', 'pl', 'se', 'no', 'is', 'gr', 'ru', 'ua', 'tr',
   'us', 'ca', 'mx', 'br', 'ar', 'pe', 'cl', 'co',
@@ -71,6 +79,8 @@ function formatCoords(lat: number, lon: number) {
 }
 
 export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
+  const { lang, t, continentName, countryName } = useLang();
+
   const mountRef = useRef<HTMLDivElement | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
@@ -78,14 +88,12 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   const cloudMeshRef = useRef<THREE.Mesh | null>(null);
   const flyTargetRef = useRef<THREE.Vector3 | null>(null);
 
-  // Pin rendering refs
   const countryHeadMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const countryHitMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const countryStemMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const highlightGroupRef = useRef<THREE.Group | null>(null);
   const pulseRingRef = useRef<THREE.Mesh | null>(null);
 
-  // Pool of smart collision-free floating label buttons
   const labelPoolRef = useRef<(HTMLButtonElement | null)[]>([]);
   const labelItemIdRef = useRef<string[]>(Array(LABEL_POOL_SIZE).fill(''));
 
@@ -95,7 +103,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   const [showLabels, setShowLabels] = useState(true);
   const [autoSpin, setAutoSpin] = useState(true);
 
-  // Countries mode state
   const [continentFilter, setContinentFilter] = useState<'Alle' | Continent>('Alle');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCountry, setSelectedCountry] = useState<CountryEntry>(
@@ -103,16 +110,23 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   );
   const [visitedCountries, setVisitedCountries] = useState<string[]>(['de']);
 
-  // Highlights / Search game state
+  // Live weather map hubs for 3D globe weather overlay
+  const [weatherHubs, setWeatherHubs] = useState<Record<string, GlobeWeatherHub>>({});
+
   const [selectedPlace, setSelectedPlace] = useState<GlobePlace>(GLOBE_PLACES[0]);
   const [questAnswers, setQuestAnswers] = useState<Record<string, number>>({});
   const [searchTargetIdx, setSearchTargetIdx] = useState(4);
   const [searchFound, setSearchFound] = useState<string[]>([]);
   const [searchFeedback, setSearchFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
-
   const [hoverInfo, setHoverInfo] = useState<{ name: string; x: number; y: number } | null>(null);
 
-  // Live refs for animation loop & raycaster
+  // Live refs for 60fps loop
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const layerRef = useRef(layer);
+  layerRef.current = layer;
+  const weatherHubsRef = useRef(weatherHubs);
+  weatherHubsRef.current = weatherHubs;
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const autoSpinRef = useRef(autoSpin);
@@ -128,23 +142,48 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   const searchTargetRef = useRef(GLOBE_PLACES[searchTargetIdx]);
   searchTargetRef.current = GLOBE_PLACES[searchTargetIdx];
 
-  const filteredCountries = useMemo(
-    () =>
+  // Fetch live global weather hubs once on mount for the 3D Live Weather layer!
+  useEffect(() => {
+    const hubCountries = WEATHER_HUB_IDS.map((id) => ALL_COUNTRIES.find((c) => c.id === id)).filter(
+      (c): c is CountryEntry => Boolean(c)
+    );
+    fetchGlobalWeatherHubs(hubCountries.map((c) => ({ id: c.id, lat: c.lat, lon: c.lon })))
+      .then((list) => {
+        const byId: Record<string, GlobeWeatherHub> = {};
+        list.forEach((h) => {
+          byId[h.countryId] = h;
+        });
+        setWeatherHubs(byId);
+      })
+      .catch(() => {
+        // silently ignore if offline
+      });
+  }, []);
+
+  const filteredCountries = useMemo(() => {
+    const base =
       continentFilter === 'Alle'
         ? ALL_COUNTRIES
-        : ALL_COUNTRIES.filter((c) => c.continent === continentFilter),
-    [continentFilter]
-  );
+        : ALL_COUNTRIES.filter((c) => c.continent === continentFilter);
+    return [...base].sort((a, b) =>
+      getLocalizedCountryName(a.id, a.name, lang).localeCompare(
+        getLocalizedCountryName(b.id, b.name, lang),
+        lang
+      )
+    );
+  }, [continentFilter, lang]);
 
+  // Trilingual search (matches DE, RU, EN country names + capital!)
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    return ALL_COUNTRIES.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.capital.toLowerCase().includes(q) ||
-        c.continent.toLowerCase().includes(q)
-    ).slice(0, 8);
+    return ALL_COUNTRIES.filter((c) => {
+      const deName = c.name.toLowerCase();
+      const ruName = getLocalizedCountryName(c.id, c.name, 'ru').toLowerCase();
+      const enName = getLocalizedCountryName(c.id, c.name, 'en').toLowerCase();
+      const cap = c.capital.toLowerCase();
+      return deName.includes(q) || ruName.includes(q) || enName.includes(q) || cap.includes(q);
+    }).slice(0, 8);
   }, [searchQuery]);
 
   const flyToLatLon = (lat: number, lon: number, targetDist = 3.55) => {
@@ -203,7 +242,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   const handleSelectPlaceRef = useRef(handleSelectPlace);
   handleSelectPlaceRef.current = handleSelectPlace;
 
-  // Precomputed 3D positions for all 196 countries & 16 highlights
   const countryVectors = useMemo(
     () =>
       ALL_COUNTRIES.map((c) => ({
@@ -254,7 +292,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     controls.enableDamping = true;
     controls.dampingFactor = 0.065;
     controls.enablePan = false;
-    controls.minDistance = 2.42; // Super close interactive zoom to inspect microstates!
+    controls.minDistance = 2.42;
     controls.maxDistance = 8.4;
     controls.zoomSpeed = 1.05;
     controlsRef.current = controls;
@@ -263,7 +301,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
       flyTargetRef.current = null;
     });
 
-    // Studio NASA Lighting
     scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x1e3a5f, 1.08));
     const sunLight = new THREE.DirectionalLight(0xfffaf0, 2.35);
     sunLight.position.set(7.5, 5.0, 7.5);
@@ -272,7 +309,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     rimLight.position.set(-8, -2, -6);
     scene.add(rimLight);
 
-    // Multi-tone Starfield
     const starGeo = new THREE.BufferGeometry();
     const starPos: number[] = [];
     const starColors: number[] = [];
@@ -290,10 +326,8 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     starGeo.setAttribute('color', new THREE.Float32BufferAttribute(starColors, 3));
     scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ size: 0.08, vertexColors: true, transparent: true, opacity: 0.82 })));
 
-    // Real NASA Satellite Maps
     const { dayMap, normalMap, specularMap, cloudMap } = loadRealEarthTextures(maxAniso);
 
-    // 1. Earth Sphere
     const earthGeo = new THREE.SphereGeometry(GLOBE_RADIUS, 96, 72);
     const earthMat = new THREE.MeshPhongMaterial({
       map: dayMap,
@@ -305,7 +339,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     });
     scene.add(new THREE.Mesh(earthGeo, earthMat));
 
-    // 2. Transparent Educational Overlay Sphere
     const overlayGeo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.004, 72, 54);
     const overlayMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.94, depthWrite: false });
     const overlayMesh = new THREE.Mesh(overlayGeo, overlayMat);
@@ -313,14 +346,12 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     scene.add(overlayMesh);
     overlayMeshRef.current = overlayMesh;
 
-    // 3. Real Satellite Cloud Layer
     const cloudGeo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.012, 72, 54);
     const cloudMat = new THREE.MeshPhongMaterial({ map: cloudMap, transparent: true, opacity: 0.65, depthWrite: false });
     const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
     scene.add(cloudMesh);
     cloudMeshRef.current = cloudMesh;
 
-    // 4. Inner Rayleigh Atmosphere Rim + Outer Halo
     const innerAtmoGeo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.016, 72, 54);
     const innerAtmoMat = new THREE.ShaderMaterial({
       vertexShader: `
@@ -375,7 +406,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     });
     scene.add(new THREE.Mesh(outerAtmoGeo, outerAtmoMat));
 
-    // 5. InstancedMesh for ALL 196 Country Pins (super fast 60fps!)
     const count = ALL_COUNTRIES.length;
     const headGeo = new THREE.SphereGeometry(0.018, 12, 12);
     const headMat = new THREE.MeshStandardMaterial({
@@ -396,7 +426,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     scene.add(countryStems);
     countryStemMeshRef.current = countryStems;
 
-    // Larger invisible hit spheres for effortless tapping/clicking on all 196 pins
     const hitGeo = new THREE.SphereGeometry(0.065, 8, 8);
     const hitMat = new THREE.MeshBasicMaterial({ visible: false });
     const countryHits = new THREE.InstancedMesh(hitGeo, hitMat, count);
@@ -404,12 +433,10 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     scene.add(countryHits);
     countryHitMeshRef.current = countryHits;
 
-    // 6. Highlights / Search Game Pins Group (16 special spots)
     const highlightGroup = new THREE.Group();
     scene.add(highlightGroup);
     highlightGroupRef.current = highlightGroup;
 
-    // 7. Selection Pulse Ring
     const ringGeo = new THREE.RingGeometry(0.036, 0.064, 32);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xfef08a,
@@ -421,7 +448,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     scene.add(pulseRing);
     pulseRingRef.current = pulseRing;
 
-    // Raycaster
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downPos = { x: 0, y: 0 };
@@ -437,7 +463,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         if (hits.length > 0 && hits[0].instanceId !== undefined) {
           const c = ALL_COUNTRIES[hits[0].instanceId];
           if (c && (continentRef.current === 'Alle' || c.continent === continentRef.current)) {
-            // Ensure hit is on the front-facing hemisphere
             const camDir = camera.position.clone().normalize();
             if (countryVectors[hits[0].instanceId].normal.dot(camDir) > 0.05) {
               return { kind: 'country', country: c };
@@ -483,17 +508,18 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
       const res = raycastTarget(e.clientX, e.clientY);
       if (res) {
         renderer.domElement.style.cursor = 'pointer';
-        const label =
-          res.kind === 'country'
-            ? `${res.country.name} · Hauptstadt: ${res.country.capital}`
-            : modeRef.current === 'search'
-            ? '❓ Klicke zum Prüfen!'
-            : `${res.place.name} · ${res.place.region}`;
-        setHoverInfo({
-          name: label,
-          x: e.clientX - rect.left,
-          y: e.clientY - rect.top
-        });
+        let label = '';
+        if (res.kind === 'country') {
+          const locName = getLocalizedCountryName(res.country.id, res.country.name, langRef.current);
+          const hub = weatherHubsRef.current[res.country.id];
+          const wStr = hub
+            ? ` · ${getWmoWeatherInfo(hub.weatherCode, hub.isDay, langRef.current).icon} ${Math.round(hub.temperature)}°C`
+            : '';
+          label = `${locName} · ${res.country.capital}${wStr}`;
+        } else {
+          label = modeRef.current === 'search' ? '❓' : `${res.place.name} · ${res.place.region}`;
+        }
+        setHoverInfo({ name: label, x: e.clientX - rect.left, y: e.clientY - rect.top });
       } else {
         renderer.domElement.style.cursor = 'grab';
         setHoverInfo(null);
@@ -542,7 +568,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         camera.position.z = x * Math.sin(angle) + z * Math.cos(angle);
       }
 
-      // Dynamic smooth lighting so daylight always illuminates the side you're inspecting!
       const right = new THREE.Vector3().crossVectors(camera.up, camera.position).normalize();
       sunLight.position
         .copy(camera.position)
@@ -551,7 +576,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         .addScaledVector(right, -3.8)
         .add(new THREE.Vector3(0, 2.8, 0));
 
-      // Scale controls rotate speed gently when zoomed way in for microstate precision!
       const camDist = camera.position.length();
       controls.rotateSpeed = THREE.MathUtils.clamp((camDist - 2.15) * 0.34, 0.14, 0.85);
 
@@ -563,16 +587,16 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
       controls.update();
       renderer.render(scene, camera);
 
-      // --- Smart Collision-Free 3D Label Projection (60 FPS, zero React re-renders) ---
+      // --- Smart 3D Label / Live Weather Badge Projection ---
       const cw = container.clientWidth || 640;
       const ch = container.clientHeight || 520;
       camDir.copy(camera.position).normalize();
-      const labelsEnabled = showLabelsRef.current && modeRef.current !== 'search';
+      const isWeatherLayer = layerRef.current === 'weather';
+      const labelsEnabled = (showLabelsRef.current || isWeatherLayer) && modeRef.current !== 'search';
 
-      // Build candidate list sorted by priority (selected first, then closer to camera center / zoomed-in)
       const placed: { x: number; y: number }[] = [];
-      const minDX = cw < 500 ? 64 : 80;
-      const minDY = cw < 500 ? 20 : 24;
+      const minDX = isWeatherLayer ? (cw < 500 ? 78 : 96) : (cw < 500 ? 64 : 80);
+      const minDY = cw < 500 ? 22 : 25;
       let poolIdx = 0;
 
       if (labelsEnabled) {
@@ -580,14 +604,19 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           const activeCont = continentRef.current;
           const selId = selectedCountryRef.current.id;
           const isZoomedClose = camDist < 3.6;
+          const curLang = langRef.current;
+          const hubsMap = weatherHubsRef.current;
 
-          const candidates: { id: string; text: string; color: string; x: number; y: number; dot: number; score: number; isSel: boolean }[] = [];
+          const candidates: { id: string; text: string; color: string; x: number; y: number; dot: number; score: number; isSel: boolean; isWeather: boolean }[] = [];
 
           for (const item of countryVectors) {
             const c = item.country;
             if (activeCont !== 'Alle' && c.continent !== activeCont) continue;
+            const hub = hubsMap[c.id];
+            if (isWeatherLayer && !hub && c.id !== selId) continue;
+
             const dot = item.normal.dot(camDir);
-            if (dot < 0.25) continue;
+            if (dot < 0.24) continue;
 
             projVec.copy(item.labelPos).project(camera);
             if (projVec.z > 1) continue;
@@ -596,18 +625,22 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             if (sx < 28 || sx > cw - 28 || sy < 44 || sy > ch - 52) continue;
 
             const isSel = c.id === selId;
+            const locName = getLocalizedCountryName(c.id, c.name, curLang);
             const isPriority = PRIORITY_IDS.has(c.id);
-            const score = (isSel ? 100 : 0) + (isPriority && !isZoomedClose ? 2.5 : 0) + dot * 3.0;
-            candidates.push({
-              id: c.id,
-              text: c.name,
-              color: CONTINENT_COLORS[c.continent],
-              x: sx,
-              y: sy,
-              dot,
-              score,
-              isSel
-            });
+
+            let text = locName;
+            let color = CONTINENT_COLORS[c.continent];
+            let weatherBadge = false;
+
+            if (isWeatherLayer && hub) {
+              const wInfo = getWmoWeatherInfo(hub.weatherCode, hub.isDay, curLang);
+              text = `${wInfo.icon} ${Math.round(hub.temperature)}° ${c.capital.split(' (')[0]}`;
+              color = tempToColor(hub.temperature);
+              weatherBadge = true;
+            }
+
+            const score = (isSel ? 100 : 0) + (weatherBadge ? 8 : 0) + (isPriority && !isZoomedClose ? 2.5 : 0) + dot * 3.0;
+            candidates.push({ id: c.id, text, color, x: sx, y: sy, dot, score, isSel, isWeather: weatherBadge });
           }
 
           candidates.sort((a, b) => b.score - a.score);
@@ -629,9 +662,9 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             if (el) {
               labelItemIdRef.current[poolIdx] = `c:${cand.id}`;
               el.style.transform = `translate3d(${cand.x.toFixed(1)}px, ${(cand.y - 10).toFixed(1)}px, 0) translate(-50%, -100%)`;
-              el.style.opacity = String(Math.min(1, (cand.dot - 0.25) * 4));
+              el.style.opacity = String(Math.min(1, (cand.dot - 0.24) * 4));
               el.style.pointerEvents = 'auto';
-              el.className = `globe-pin-label ${cand.isSel ? 'selected' : ''}`;
+              el.className = `globe-pin-label ${cand.isSel ? 'selected' : ''} ${cand.isWeather ? 'weather-badge-pin' : ''}`;
               const dotSpan = el.firstElementChild as HTMLElement | null;
               const txtSpan = el.lastElementChild as HTMLElement | null;
               if (dotSpan) dotSpan.style.background = cand.color;
@@ -640,7 +673,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             poolIdx++;
           }
         } else {
-          // Highlights mode (16 spots)
           const selId = selectedPlaceRef.current.id;
           for (const item of highlightVectors) {
             if (poolIdx >= LABEL_POOL_SIZE) break;
@@ -668,7 +700,6 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         }
       }
 
-      // Hide unused pool labels
       for (let i = poolIdx; i < LABEL_POOL_SIZE; i++) {
         const el = labelPoolRef.current[i];
         if (el) {
@@ -729,14 +760,14 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     if (oldTex) oldTex.dispose();
   }, [layer]);
 
-  // Toggle clouds visibility
+  // Toggle clouds visibility (keep clouds ON during both Satellite & Live Weather!)
   useEffect(() => {
     if (cloudMeshRef.current) {
-      cloudMeshRef.current.visible = showClouds && layer === 'standard';
+      cloudMeshRef.current.visible = showClouds && (layer === 'standard' || layer === 'weather');
     }
   }, [showClouds, layer]);
 
-  // Update 196 InstancedMesh country pins + 16 highlight pins + selection pulse ring
+  // Update 196 InstancedMesh country pins (temperature-colored in Live Weather layer!)
   useEffect(() => {
     const heads = countryHeadMeshRef.current;
     const stems = countryStemMeshRef.current;
@@ -745,6 +776,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     const ring = pulseRingRef.current;
 
     const isCountries = mode === 'countries';
+    const isWeatherLayer = layer === 'weather';
 
     if (heads && stems && hits) {
       heads.visible = isCountries;
@@ -759,6 +791,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         countryVectors.forEach((item, idx) => {
           const visible = continentFilter === 'Alle' || item.country.continent === continentFilter;
           const isSel = item.country.id === selectedCountry.id;
+          const hub = weatherHubs[item.country.id];
 
           if (!visible) {
             dummy.position.set(0, 0, 0);
@@ -770,24 +803,28 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             return;
           }
 
-          // Head sphere
           dummy.position.copy(item.head);
           dummy.quaternion.identity();
-          const sc = isSel ? 1.5 : 1.0;
+          const sc = isSel ? 1.55 : isWeatherLayer && hub ? 1.35 : 1.0;
           dummy.scale.set(sc, sc, sc);
           dummy.updateMatrix();
           heads.setMatrixAt(idx, dummy.matrix);
-          col.set(isSel ? '#fef08a' : CONTINENT_COLORS[item.country.continent]);
+
+          if (isSel) {
+            col.set('#fef08a');
+          } else if (isWeatherLayer && hub) {
+            col.set(tempToColor(hub.temperature));
+          } else {
+            col.set(CONTINENT_COLORS[item.country.continent]);
+          }
           heads.setColorAt(idx, col);
 
-          // Stem
           dummy.position.copy(item.normal.clone().multiplyScalar(GLOBE_RADIUS + 0.034));
           dummy.quaternion.setFromUnitVectors(up, item.normal);
-          dummy.scale.set(1, isSel ? 1.35 : 1, 1);
+          dummy.scale.set(1, isSel ? 1.3 : 1, 1);
           dummy.updateMatrix();
           stems.setMatrixAt(idx, dummy.matrix);
 
-          // Hit sphere
           dummy.position.copy(item.head);
           dummy.quaternion.identity();
           dummy.scale.set(1, 1, 1);
@@ -825,7 +862,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           pinContainer.add(stem);
 
           const head = new THREE.Mesh(
-            new THREE.SphereGeometry(isSelected ? 0.056 : 0.042, 16, 16),
+            new THREE.SphereGeometry(isSelected ? 0.052 : 0.04, 16, 16),
             new THREE.MeshStandardMaterial({
               color: new THREE.Color(colorHex),
               emissive: new THREE.Color(colorHex),
@@ -863,7 +900,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
       }
     }
-  }, [mode, continentFilter, selectedCountry, selectedPlace, countryVectors]);
+  }, [mode, layer, continentFilter, selectedCountry, selectedPlace, countryVectors, weatherHubs]);
 
   const zoomCamera = (factor: number) => {
     const cam = cameraRef.current;
@@ -907,6 +944,26 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     }
   };
 
+  // Weather target follows active selection (selected country OR selected highlight!)
+  const weatherTarget =
+    mode === 'countries'
+      ? {
+          isoId: selectedCountry.id,
+          nameDe: selectedCountry.name,
+          capital: selectedCountry.capital.split(' (')[0],
+          climateZone: selectedCountry.climateZone,
+          lat: selectedCountry.lat,
+          lon: selectedCountry.lon
+        }
+      : {
+          isoId: 'de',
+          nameDe: selectedPlace.region,
+          capital: selectedPlace.name.split(' &')[0],
+          climateZone: selectedPlace.climateZone,
+          lat: selectedPlace.lat,
+          lon: selectedPlace.lon
+        };
+
   return (
     <div style={{ display: 'grid', gap: '1.25rem' }}>
       {/* Top Mode, Search & Layer Bar */}
@@ -915,10 +972,10 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <Globe size={20} color="var(--ocean)" />
-              <h2 style={{ fontSize: '1.42rem' }}>3D-Weltglobus: Alle {ALL_COUNTRIES.length} Länder der Erde</h2>
+              <h2 style={{ fontSize: '1.42rem' }}>{t('globeHeading', { count: ALL_COUNTRIES.length })}</h2>
             </div>
             <p style={{ margin: '0.2rem 0 0', color: 'var(--ink-soft)', fontSize: '0.88rem' }}>
-              Zoome bis an jedes Land heran, klicke auf seine 3D-Markierung und entdecke Hauptstadt- und Geschichtsfakten!
+              {t('globeSub')}
             </p>
           </div>
 
@@ -931,7 +988,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 setSearchFeedback(null);
               }}
             >
-              <Globe size={15} /> Alle {ALL_COUNTRIES.length} Länder ({visitedCountries.length} entdeckt)
+              <Globe size={15} /> {t('modeCountries', { count: ALL_COUNTRIES.length })} ({visitedCountries.length})
             </button>
             <button
               className={`subtab-btn ${mode === 'highlights' ? 'active' : ''}`}
@@ -941,7 +998,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 setSearchFeedback(null);
               }}
             >
-              <Compass size={15} /> Lehrplan-Orte (16)
+              <Compass size={15} /> {t('modeHighlights')}
             </button>
             <button
               className={`subtab-btn ${mode === 'search' ? 'active' : ''}`}
@@ -952,12 +1009,12 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 setAutoSpin(false);
               }}
             >
-              <Search size={15} /> Suchspiel ({searchFound.length})
+              <Search size={15} /> {t('modeSearch')} ({searchFound.length})
             </button>
           </div>
         </div>
 
-        {/* Search Input + Continent Filters (in Countries mode) */}
+        {/* Trilingual Search Input + Random button */}
         {mode === 'countries' && (
           <div className="country-search-bar-row">
             <div className="country-search-box">
@@ -966,11 +1023,11 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Land oder Hauptstadt suchen (z. B. Japan, Tokio, Vatikan, Peru)..."
-                aria-label="Land oder Hauptstadt suchen"
+                placeholder={t('searchPlaceholder')}
+                aria-label={t('searchPlaceholder')}
               />
               {searchQuery && (
-                <button className="clear-search-btn" onClick={() => setSearchQuery('')} aria-label="Suche leeren">
+                <button className="clear-search-btn" onClick={() => setSearchQuery('')} aria-label="Clear search">
                   <X size={15} />
                 </button>
               )}
@@ -985,10 +1042,12 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                     >
                       <span>
                         <span className="globe-pin-dot" style={{ background: CONTINENT_COLORS[c.continent], display: 'inline-block', marginRight: 7 }} />
-                        <strong>{c.name}</strong>
+                        <strong>{countryName(c.id, c.name)}</strong>
                         <span style={{ color: 'var(--ink-muted)', marginLeft: 6 }}>· {c.capital}</span>
                       </span>
-                      <span className="grade-pill" style={{ fontSize: '0.7rem', padding: '0.12rem 0.45rem' }}>{c.continent}</span>
+                      <span className="grade-pill" style={{ fontSize: '0.7rem', padding: '0.12rem 0.45rem' }}>
+                        {continentName(c.continent)}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -996,23 +1055,24 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             </div>
 
             <button className="btn-ocean" style={{ padding: '0.52rem 0.9rem', fontSize: '0.84rem' }} onClick={handleRandomCountry}>
-              <Dices size={16} /> Zufälliges Land
+              <Dices size={16} /> {t('randomCountry')}
             </button>
           </div>
         )}
 
-        {/* Layer Switcher + Continent Filter */}
+        {/* Layer Switcher (with NEW Live Weather 3D layer!) + Continent Filter */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem', marginTop: '0.8rem', paddingTop: '0.8rem', borderTop: '1px dashed var(--parchment-border)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--ink-muted)' }}>
-              <Layers size={14} style={{ verticalAlign: 'middle', marginRight: 3 }} /> 3D-Ebene:
+              <Layers size={14} style={{ verticalAlign: 'middle', marginRight: 3 }} /> {t('layerLabel')}
             </span>
             {(
               [
-                ['standard', '🌍 Satellit'],
-                ['klima', '☀️ Klimazonen'],
-                ['tektonik', '🌋 Platten'],
-                ['gradnetz', '🧭 Gradnetz']
+                ['standard', t('layerStandard')],
+                ['weather', t('layerWeather')],
+                ['klima', t('layerKlima')],
+                ['tektonik', t('layerTektonik')],
+                ['gradnetz', t('layerGradnetz')]
               ] as [GlobeLayer, string][]
             ).map(([key, label]) => (
               <button
@@ -1038,7 +1098,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 }}
                 onClick={() => setContinentFilter('Alle')}
               >
-                Alle ({ALL_COUNTRIES.length})
+                {t('allLabel')} ({ALL_COUNTRIES.length})
               </button>
               {CONTINENT_LIST.map((cont) => {
                 const count = ALL_COUNTRIES.filter((c) => c.continent === cont).length;
@@ -1060,7 +1120,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                     }}
                   >
                     <span className="globe-pin-dot" style={{ background: CONTINENT_COLORS[cont] }} />
-                    {cont} ({count})
+                    {continentName(cont)} ({count})
                   </button>
                 );
               })}
@@ -1074,7 +1134,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         <div className="globe-stage-card">
           <div ref={mountRef} className="globe-canvas-wrap" />
 
-          {/* Smart Collision-Free Floating 3D Labels Pool */}
+          {/* Smart 3D Labels & Live Weather Badges */}
           <div className="globe-labels-layer">
             {Array.from({ length: LABEL_POOL_SIZE }).map((_, idx) => (
               <button
@@ -1102,33 +1162,44 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           )}
 
           <div className="globe-hud-top">
-            <span className="hud-desktop-hint">🖱️ Ziehen = 360° · Scrollen = Tief-Zoom · Jedes Land anklickbar!</span>
-            <span className="hud-mobile-hint">👆 Ziehen = 360° · 2 Finger = Zoom · Land tippen</span>
+            <span className="hud-desktop-hint">{t('hudDesktop')}</span>
+            <span className="hud-mobile-hint">{t('hudMobile')}</span>
           </div>
 
+          {/* Temperature Legend when Live Weather Layer is active */}
+          {layer === 'weather' && (
+            <div className="weather-legend-pill">
+              <span style={{ color: '#38bdf8' }}>● ≤0°</span>
+              <span style={{ color: '#06b6d4' }}>● 10°</span>
+              <span style={{ color: '#22c55e' }}>● 20°</span>
+              <span style={{ color: '#f59e0b' }}>● 29°</span>
+              <span style={{ color: '#ef4444' }}>● 30°+</span>
+            </div>
+          )}
+
           <div className="globe-hud-bottom">
-            <button className="hud-btn" onClick={() => setAutoSpin((v) => !v)} title="Auto-Drehung an/aus">
+            <button className="hud-btn" onClick={() => setAutoSpin((v) => !v)}>
               {autoSpin ? <Pause size={14} /> : <Play size={14} />}
-              <span>{autoSpin ? 'Stopp' : 'Drehen'}</span>
+              <span>{autoSpin ? t('btnStop') : t('btnSpin')}</span>
             </button>
-            <button className="hud-btn" onClick={() => setShowClouds((v) => !v)} title="Satelliten-Wolken an/aus">
+            <button className="hud-btn" onClick={() => setShowClouds((v) => !v)}>
               <Cloud size={14} />
-              <span>{showClouds ? 'Wolken' : 'Ohne Wolken'}</span>
+              <span>{showClouds ? t('btnCloudsOn') : t('btnCloudsOff')}</span>
             </button>
             {mode !== 'search' && (
-              <button className="hud-btn" onClick={() => setShowLabels((v) => !v)} title="Ländernamen ein-/ausblenden">
+              <button className="hud-btn" onClick={() => setShowLabels((v) => !v)}>
                 <Tag size={14} />
-                <span>{showLabels ? 'Namen: AN' : 'Namen: AUS'}</span>
+                <span>{showLabels ? t('btnNamesOn') : t('btnNamesOff')}</span>
               </button>
             )}
-            <button className="hud-btn" onClick={() => zoomCamera(0.8)} title="Näher heranzoomen">
+            <button className="hud-btn" onClick={() => zoomCamera(0.8)} aria-label="Zoom In">
               <ZoomIn size={15} />
             </button>
-            <button className="hud-btn" onClick={() => zoomCamera(1.22)} title="Herauszoomen">
+            <button className="hud-btn" onClick={() => zoomCamera(1.22)} aria-label="Zoom Out">
               <ZoomOut size={15} />
             </button>
-            <button className="hud-btn" onClick={resetToEurope} title="Auf Europa zentrieren">
-              <RotateCcw size={14} /> Europa
+            <button className="hud-btn" onClick={resetToEurope}>
+              <RotateCcw size={14} /> {t('btnEurope')}
             </button>
           </div>
         </div>
@@ -1141,17 +1212,23 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 800, color: 'var(--ocean)' }}>
                     <span className="globe-pin-dot" style={{ background: CONTINENT_COLORS[selectedCountry.continent] }} />
-                    {selectedCountry.continent} · {formatCoords(selectedCountry.lat, selectedCountry.lon)}
+                    {continentName(selectedCountry.continent)} · {formatCoords(selectedCountry.lat, selectedCountry.lon)}
                   </div>
-                  <h3 style={{ fontSize: '1.5rem', marginTop: '0.18rem' }}>{selectedCountry.name}</h3>
+                  <h3 style={{ fontSize: '1.5rem', marginTop: '0.18rem' }}>
+                    {countryName(selectedCountry.id, selectedCountry.name)}
+                  </h3>
+                  {lang !== 'de' && (
+                    <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)', fontWeight: 600 }}>
+                      DE: {selectedCountry.name}
+                    </div>
+                  )}
                 </div>
                 <button
                   className="btn-ocean"
                   style={{ padding: '0.42rem 0.72rem', fontSize: '0.78rem', flexShrink: 0 }}
                   onClick={() => flyToLatLon(selectedCountry.lat, selectedCountry.lon, 2.74)}
-                  title="Ganz nah an dieses Land heranzoomen"
                 >
-                  <ZoomIn size={14} /> Nah ran!
+                  <ZoomIn size={14} /> {t('btnZoomClose')}
                 </button>
               </div>
 
@@ -1172,7 +1249,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 <div>
                   <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#fde68a', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                     <Landmark size={13} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-                    Hauptstadt
+                    {t('capitalTitle')}
                   </div>
                   <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.28rem', fontWeight: 800, marginTop: '0.1rem' }}>
                     {selectedCountry.capital}
@@ -1202,33 +1279,35 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                   padding: '0.9rem 1rem'
                 }}
               >
-                <div style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--ocean-dark)', textTransform: 'uppercase', marginBottom: '0.3rem' }}>
-                  <Sparkles size={13} style={{ verticalAlign: 'middle', marginRight: 4, color: 'var(--gold)' }} />
-                  Spannender Fakt über {selectedCountry.capital}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', marginBottom: '0.3rem', flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--ocean-dark)', textTransform: 'uppercase' }}>
+                    <Sparkles size={13} style={{ verticalAlign: 'middle', marginRight: 4, color: 'var(--gold)' }} />
+                    {t('capitalFactTitle')} {selectedCountry.capital.split(' (')[0]}
+                  </div>
+                  {lang !== 'de' && <span className="grade-pill" style={{ fontSize: '0.66rem', padding: '0.1rem 0.42rem' }}>DE</span>}
                 </div>
-                <p style={{ margin: 0, fontSize: '0.92rem', color: 'var(--ink)' }}>{selectedCountry.capitalFact}</p>
+                <p style={{ margin: 0, fontSize: '0.91rem', color: 'var(--ink)' }}>{selectedCountry.capitalFact}</p>
               </div>
 
               {/* Historical Fact */}
               <div className="merke-box" style={{ margin: 0, padding: '0.9rem 1rem' }}>
                 <div className="merke-title" style={{ fontSize: '0.92rem', marginBottom: '0.3rem' }}>
                   <History size={16} />
-                  Historischer Fakt
+                  {t('historyFactTitle')}
                 </div>
-                <p style={{ margin: 0, fontSize: '0.9rem', color: '#422006' }}>{selectedCountry.historyFact}</p>
+                <p style={{ margin: 0, fontSize: '0.89rem', color: '#422006' }}>{selectedCountry.historyFact}</p>
               </div>
 
-              {/* Bottom quick actions */}
               <div style={{ display: 'flex', gap: '0.5rem', marginTop: 'auto', flexWrap: 'wrap' }}>
                 <button className="btn-outline" style={{ flex: 1, justifyContent: 'center', fontSize: '0.82rem' }} onClick={handleRandomCountry}>
-                  <Dices size={15} /> Nächstes Zufalls-Land
+                  <Dices size={15} /> {t('nextRandomCountry')}
                 </button>
                 <button
                   className="btn-outline"
                   style={{ flex: 1, justifyContent: 'center', fontSize: '0.82rem' }}
                   onClick={() => onOpenTopic(selectedCountry.continent === 'Europa' ? 'europa' : 'klima')}
                 >
-                  <BookOpen size={15} /> Zum passenden Kapitel
+                  <BookOpen size={15} /> {t('openMatchingChapter')}
                 </button>
               </div>
             </>
@@ -1300,7 +1379,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
               </div>
 
               <button className="btn-outline" style={{ justifyContent: 'center', marginTop: 'auto' }} onClick={() => onOpenTopic(selectedPlace.linkedTopicId)}>
-                <BookOpen size={15} /> Passendes Gymnasium-Kapitel lesen →
+                <BookOpen size={15} /> {t('openMatchingChapter')} →
               </button>
             </>
           )}
@@ -1309,14 +1388,14 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             <>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
                 <span className="grade-pill" style={{ background: '#fef3c7', borderColor: '#eab308', color: '#854d0e' }}>
-                  🎯 3D-Suchmission {searchTargetIdx + 1} / {GLOBE_PLACES.length}
+                  🎯 3D-Mission {searchTargetIdx + 1} / {GLOBE_PLACES.length}
                 </span>
-                <span className="done-pill">{searchFound.length} gefunden</span>
+                <span className="done-pill">{searchFound.length} ✓</span>
               </div>
 
               <div style={{ background: 'linear-gradient(135deg, #0d545c 0%, #1d6452 100%)', color: '#fffdf8', borderRadius: '14px', padding: '1.1rem' }}>
                 <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#fde68a', textTransform: 'uppercase' }}>
-                  Drehe den 3D-Globus &amp; klicke den richtigen Pin!
+                  3D-Globus-Suchspiel
                 </div>
                 <p style={{ margin: '0.45rem 0 0', fontSize: '1.02rem', fontWeight: 700, lineHeight: 1.45 }}>
                   {GLOBE_PLACES[searchTargetIdx].searchClue}
@@ -1355,14 +1434,29 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         </div>
       </div>
 
-      {/* Scrollable A–Z Country Explorer Ribbon (in Countries mode) OR Highlights Ribbon */}
+      {/* DEDICATED LIVE WEATHER & 5-DAY FORECAST BLOCK */}
+      <WeatherPanel
+        countryIsoId={weatherTarget.isoId}
+        countryNameDe={weatherTarget.nameDe}
+        capitalName={weatherTarget.capital}
+        climateZone={weatherTarget.climateZone}
+        lat={weatherTarget.lat}
+        lon={weatherTarget.lon}
+        onActivateWeatherLayer={() => {
+          setMode('countries');
+          setLayer('weather');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+
+      {/* Scrollable A–Z Country Explorer Ribbon */}
       {mode === 'countries' ? (
         <div className="atlas-card" style={{ padding: '0.95rem 1.15rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.65rem' }}>
             <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--ink)' }}>
-              🌍 Länder-Verzeichnis A–Z ({continentFilter}: {filteredCountries.length} Länder) – antippen zum Hinfliegen &amp; Zoomen:
+              🌍 {t('countryListHeading')} ({continentFilter === 'Alle' ? t('allLabel') : continentName(continentFilter)}: {filteredCountries.length}) – {t('countryListHint')}
             </div>
-            <span className="done-pill">{visitedCountries.length} / {ALL_COUNTRIES.length} bereist</span>
+            <span className="done-pill">{visitedCountries.length} / {ALL_COUNTRIES.length} {t('visitedBadge')}</span>
           </div>
           <div className="country-az-grid">
             {filteredCountries.map((c) => {
@@ -1375,7 +1469,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                   onClick={() => handleSelectCountry(c, true)}
                 >
                   <span className="globe-pin-dot" style={{ background: active ? '#fde047' : CONTINENT_COLORS[c.continent] }} />
-                  <span>{visited && !active ? '✓ ' : ''}{c.name}</span>
+                  <span>{visited && !active ? '✓ ' : ''}{countryName(c.id, c.name)}</span>
                 </button>
               );
             })}
@@ -1384,7 +1478,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
       ) : mode === 'highlights' ? (
         <div className="atlas-card" style={{ padding: '0.95rem 1.15rem' }}>
           <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--ink-muted)', marginBottom: '0.6rem' }}>
-            Schnellflug zu den 16 Lehrplan-Orten:
+            {t('modeHighlights')}:
           </div>
           <div className="chip-row">
             {GLOBE_PLACES.map((p) => (

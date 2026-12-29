@@ -2,6 +2,7 @@ import React from 'react';
 import { Flame, Sun } from 'lucide-react';
 import { VolcanoEarth3D } from './VolcanoEarth3D';
 import { Seasons3D } from './Seasons3D';
+import { useLang } from '../i18n/LanguageContext';
 
 export type Lab3DTab = 'volcano' | 'seasons';
 
@@ -12,24 +13,23 @@ interface Props {
 }
 
 export const Lab3D: React.FC<Props> = ({ activeTab, onTabChange, onReward }) => {
+  const { t } = useLang();
+
   return (
     <div>
       <div className="section-head">
         <div>
-          <h2>Interaktives 3D-Geographie-Labor</h2>
-          <p>
-            Hier kannst du Naturphänomene selbst steuern, drehen, aufschneiden und live erleben –
-            von ausbrechenden Vulkanen bis zum Umlauf der Erde um die Sonne!
-          </p>
+          <h2>{t('lab3dTitle')}</h2>
+          <p>{t('lab3dSub')}</p>
         </div>
       </div>
 
       <div className="subtabs">
         <button className={`subtab-btn ${activeTab === 'volcano' ? 'active' : ''}`} onClick={() => onTabChange('volcano')}>
-          <Flame size={17} /> 3D-Vulkan &amp; Schalenbau der Erde
+          <Flame size={17} /> {t('lab3dTabVolcano')}
         </button>
         <button className={`subtab-btn ${activeTab === 'seasons' ? 'active' : ''}`} onClick={() => onTabChange('seasons')}>
-          <Sun size={17} /> 3D-Sonne &amp; Jahreszeiten
+          <Sun size={17} /> {t('lab3dTabSeasons')}
         </button>
       </div>
 

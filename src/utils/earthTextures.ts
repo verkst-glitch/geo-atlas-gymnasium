@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type GlobeLayer = 'standard' | 'klima' | 'tektonik' | 'gradnetz';
+export type GlobeLayer = 'standard' | 'weather' | 'klima' | 'tektonik' | 'gradnetz';
 
 // Deterministic pseudo-random helper for crisp repeatable organic detail
 function hash2(x: number, y: number): number {
@@ -646,7 +646,7 @@ export function loadRealEarthTextures(maxAnisotropy = 8): RealEarthTextures {
 
 // Crisp transparent educational overlay sphere (keeps real NASA Earth sharp underneath!)
 export function createGlobeOverlayTexture(layer: GlobeLayer): THREE.CanvasTexture | null {
-  if (layer === 'standard') return null;
+  if (layer === 'standard' || layer === 'weather') return null;
 
   const W = 2048;
   const H = 1024;

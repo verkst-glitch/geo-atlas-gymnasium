@@ -16,6 +16,7 @@ import {
   SORT_ZONES,
   TABLE_DETECTIVE_DATA
 } from '../data/gamesData';
+import { useLang } from '../i18n/LanguageContext';
 
 interface Props {
   onReward: (xp: number, reason: string, badgeId?: string) => void;
@@ -24,6 +25,7 @@ interface Props {
 type GameTab = 'sort' | 'table' | 'cards' | 'quiz';
 
 export const SpielArena: React.FC<Props> = ({ onReward }) => {
+  const { t } = useLang();
   const [tab, setTab] = useState<GameTab>('sort');
 
   // 1. Klimazonen-Sortierer State
@@ -131,11 +133,8 @@ export const SpielArena: React.FC<Props> = ({ onReward }) => {
     <div>
       <div className="section-head">
         <div>
-          <h2>Spiel-Arena: Lernen &amp; Entdecken mit Spaß</h2>
-          <p>
-            Trainiere Klimazonen, lies knifflige Tabellen aus, pauke Fachbegriffe mit Lernkarten
-            und hol dir Stempel für deinen Forscherpass!
-          </p>
+          <h2>{t('spieleTitle')}</h2>
+          <p>{t('spieleSub')}</p>
         </div>
       </div>
 
