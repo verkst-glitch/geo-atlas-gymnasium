@@ -141,8 +141,11 @@ async function fetchWikipediaFact(query: string, lang: GuardLang): Promise<strin
   if (!res.ok) return null;
   const json = (await res.json()) as { extract?: string; type?: string };
   if (!json.extract || json.type === 'disambiguation') return null;
-  const sentences = json.extract.split(/(?<=[.!?])\s+/).slice(0, 3).join(' ');
-  return sentences.trim() || null;
+  const clean = json.extract.replace(/\s+/g, ' ').trim();
+  if (clean.length <= 440) return clean;
+  const cut = clean.slice(0, 440);
+  const lastPeriod = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  return lastPeriod > 120 ? cut.slice(0, lastPeriod + 1) : `${cut.trim()}…`;
 }
 
 export async function POST(request: Request): Promise<Response> {

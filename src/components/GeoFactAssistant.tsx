@@ -263,7 +263,10 @@ export const GeoFactAssistant: React.FC<Props> = ({
       if (wikiRes.ok) {
         const wJson = (await wikiRes.json()) as { extract?: string };
         if (wJson.extract) {
-          const shortExtract = wJson.extract.split(/(?<=[.!?])\s+/).slice(0, 3).join(' ');
+          const clean = wJson.extract.replace(/\s+/g, ' ').trim();
+          const cut = clean.length <= 440 ? clean : clean.slice(0, 440);
+          const lp = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+          const shortExtract = clean.length <= 440 ? clean : lp > 120 ? cut.slice(0, lp + 1) : `${cut.trim()}…`;
           setMessages((prev) => [
             ...prev,
             { id: `a-${Date.now()}`, role: 'assistant', text: shortExtract, meta: 'Wikipedia Free Knowledge' }
