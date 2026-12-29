@@ -128,7 +128,7 @@ export default function App() {
         badgeCount={progress.badges.length}
       />
 
-      <main className="atlas-main">
+      <main className={`atlas-main ${page === 'globus' ? 'atlas-main-wide' : ''}`}>
         {page === 'globus' && (
           <div style={{ display: 'grid', gap: '2rem' }}>
             {/* Live Interactive 3D Explorer Globe right on landing! */}

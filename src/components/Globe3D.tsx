@@ -19,6 +19,8 @@ import {
   Map as MapIcon,
   MapPin,
   Mountain,
+  PanelLeftClose,
+  PanelLeftOpen,
   RotateCcw,
   Search,
   Sparkles,
@@ -81,6 +83,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   const [layer, setLayer] = useState<MapLayer>('standard');
   const [showBorders, setShowBorders] = useState(true);
   const [terrain3d, setTerrain3d] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const [continentFilter, setContinentFilter] = useState<'Alle' | Continent>('Alle');
   const [searchQuery, setSearchQuery] = useState('');
@@ -341,18 +344,27 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     [mode, selectedPlace.id]
   );
 
+  const getFullGlobeZoom = useCallback(() => {
+    const el = mapContainerRef.current;
+    const w = el?.clientWidth || 820;
+    const h = el?.clientHeight || 620;
+    const minDim = Math.min(w, h);
+    const ideal = Math.log2((minDim * 0.64) / 163);
+    return Math.max(0.55, Math.min(1.55, Number(ideal.toFixed(2))));
+  }, []);
+
   // Initialize MapLibre GL JS v6 HD 3D Satellite Globe
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container) return;
 
-    const isNarrow = container.clientWidth < 520;
+    const initialZoom = getFullGlobeZoom();
 
     const map = new maplibregl.Map({
       container,
-      center: [12, 46],
-      zoom: isNarrow ? 1.35 : 2.05,
-      minZoom: 0.9,
+      center: [16, 22],
+      zoom: initialZoom,
+      minZoom: 0.4,
       maxZoom: 17.5,
       pitch: 0,
       maxPitch: 75,
@@ -782,7 +794,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   const zoomStep = (delta: number) => {
     const map = mapRef.current;
     if (!map) return;
-    map.easeTo({ zoom: Math.max(0.9, Math.min(17.5, map.getZoom() + delta)), duration: 350 });
+    map.easeTo({ zoom: Math.max(0.4, Math.min(17.5, map.getZoom() + delta)), duration: 350 });
   };
 
   const toggleTilt3D = () => {
@@ -795,7 +807,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
 
   const resetToEurope = () => {
     setTerrain3d(false);
-    flyToLocation(46, 12, 2.2, 0, 0);
+    flyToLocation(22, 16, getFullGlobeZoom(), 0, 0);
   };
 
   const handleRandomCountry = () => {
@@ -859,274 +871,228 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
 
   return (
     <div style={{ display: 'grid', gap: '1.25rem' }}>
-      {/* Top Mode, Search & Layer Bar */}
-      <div className="atlas-card" style={{ padding: '1rem 1.25rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.85rem' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <Globe size={20} color="var(--ocean)" />
-              <h2 style={{ fontSize: '1.38rem' }}>{t('globeHeading', { count: ALL_COUNTRIES.length })}</h2>
+      {/* Google Earth Style Desktop Workspace: LEFT = All Controls & Inspector, RIGHT = Full Earth Globe */}
+      <div className={`earth-workspace ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
+        {/* LEFT SIDEBAR: All Selections, Search, Layers, Continents & Active Inspector */}
+        {sidebarOpen && (
+          <aside className="earth-sidebar atlas-card">
+            {/* Compact Title */}
+            <div className="earth-sidebar-head">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <Globe size={19} color="var(--ocean)" />
+                <h2 style={{ fontSize: '1.1rem', lineHeight: 1.2 }}>{t('globeHeading', { count: ALL_COUNTRIES.length })}</h2>
+              </div>
+              <p style={{ margin: '0.2rem 0 0', color: 'var(--ink-soft)', fontSize: '0.78rem', lineHeight: 1.35 }}>
+                {t('globeSub')}
+              </p>
             </div>
-            <p style={{ margin: '0.2rem 0 0', color: 'var(--ink-soft)', fontSize: '0.87rem' }}>
-              {t('globeSub')}
-            </p>
-          </div>
 
-          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <button
-              className={`subtab-btn ${mode === 'countries' ? 'active' : ''}`}
-              style={{ padding: '0.48rem 0.82rem', fontSize: '0.83rem' }}
-              onClick={() => {
-                setMode('countries');
-                setSearchFeedback(null);
-              }}
-            >
-              <Globe size={15} /> {t('modeCountries', { count: ALL_COUNTRIES.length })} ({visitedCountries.length})
-            </button>
-            <button
-              className={`subtab-btn ${mode === 'movies' ? 'active' : ''} movie-mode-tab`}
-              style={{ padding: '0.48rem 0.85rem', fontSize: '0.83rem' }}
-              onClick={() => {
-                setMode('movies');
-                setSearchFeedback(null);
-                handleSelectMovie(selectedMovie, true);
-              }}
-            >
-              <Film size={15} /> {t('modeMovies')} ({MOVIE_LOCATIONS.length})
-            </button>
-            <button
-              className={`subtab-btn ${mode === 'highlights' ? 'active' : ''}`}
-              style={{ padding: '0.48rem 0.82rem', fontSize: '0.83rem' }}
-              onClick={() => {
-                setMode('highlights');
-                setSearchFeedback(null);
-              }}
-            >
-              <Compass size={15} /> {t('modeHighlights')}
-            </button>
-            <button
-              className={`subtab-btn ${mode === 'search' ? 'active' : ''}`}
-              style={{ padding: '0.48rem 0.82rem', fontSize: '0.83rem' }}
-              onClick={() => {
-                setMode('search');
-                setSearchFeedback(null);
-              }}
-            >
-              <Search size={15} /> {t('modeSearch')} ({searchFound.length})
-            </button>
-          </div>
-        </div>
+            {/* Mode Switcher */}
+            <div className="earth-mode-grid">
+              <button
+                className={`earth-mode-btn ${mode === 'countries' ? 'active' : ''}`}
+                onClick={() => {
+                  setMode('countries');
+                  setSearchFeedback(null);
+                }}
+              >
+                <Globe size={14} />
+                <span>{t('modeCountries', { count: ALL_COUNTRIES.length })}</span>
+              </button>
+              <button
+                className={`earth-mode-btn movie-mode-tab ${mode === 'movies' ? 'active' : ''}`}
+                onClick={() => {
+                  setMode('movies');
+                  setSearchFeedback(null);
+                  handleSelectMovie(selectedMovie, true);
+                }}
+              >
+                <Film size={14} />
+                <span>{t('modeMovies')} ({MOVIE_LOCATIONS.length})</span>
+              </button>
+              <button
+                className={`earth-mode-btn ${mode === 'highlights' ? 'active' : ''}`}
+                onClick={() => {
+                  setMode('highlights');
+                  setSearchFeedback(null);
+                }}
+              >
+                <Compass size={14} />
+                <span>{t('modeHighlights')}</span>
+              </button>
+              <button
+                className={`earth-mode-btn ${mode === 'search' ? 'active' : ''}`}
+                onClick={() => {
+                  setMode('search');
+                  setSearchFeedback(null);
+                }}
+              >
+                <Search size={14} />
+                <span>{t('modeSearch')} ({searchFound.length})</span>
+              </button>
+            </div>
 
-        {/* Trilingual Country Search Bar */}
-        {mode === 'countries' && (
-          <div className="country-search-bar-row">
-            <div className="country-search-box">
-              <Search size={16} color="var(--ink-muted)" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={t('searchPlaceholder')}
-                aria-label={t('searchPlaceholder')}
-              />
-              {searchQuery && (
-                <button className="clear-search-btn" onClick={() => setSearchQuery('')} aria-label="Clear search">
-                  <X size={15} />
-                </button>
-              )}
-
-              {searchResults.length > 0 && (
-                <div className="country-search-dropdown">
-                  {searchResults.map((c) => (
-                    <button
-                      key={c.id}
-                      className="country-search-item"
-                      onClick={() => handleSelectCountry(c, true)}
-                    >
-                      <span>
-                        <span className="globe-pin-dot" style={{ background: CONTINENT_COLORS[c.continent], display: 'inline-block', marginRight: 7 }} />
-                        <strong>{countryName(c.id, c.name)}</strong>
-                        <span style={{ color: 'var(--ink-muted)', marginLeft: 6 }}>· {c.capital}</span>
-                      </span>
-                      <span className="grade-pill" style={{ fontSize: '0.7rem', padding: '0.12rem 0.45rem' }}>
-                        {continentName(c.continent)}
-                      </span>
+            {/* Trilingual Country Search Bar */}
+            {mode === 'countries' && (
+              <div className="earth-search-row">
+                <div className="country-search-box" style={{ padding: '0.38rem 0.65rem' }}>
+                  <Search size={15} color="var(--ink-muted)" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t('searchPlaceholder')}
+                    aria-label={t('searchPlaceholder')}
+                    style={{ fontSize: '0.82rem' }}
+                  />
+                  {searchQuery && (
+                    <button className="clear-search-btn" onClick={() => setSearchQuery('')} aria-label="Clear search">
+                      <X size={14} />
                     </button>
-                  ))}
+                  )}
+
+                  {searchResults.length > 0 && (
+                    <div className="country-search-dropdown">
+                      {searchResults.map((c) => (
+                        <button
+                          key={c.id}
+                          className="country-search-item"
+                          onClick={() => handleSelectCountry(c, true)}
+                        >
+                          <span>
+                            <span className="globe-pin-dot" style={{ background: CONTINENT_COLORS[c.continent], display: 'inline-block', marginRight: 7 }} />
+                            <strong>{countryName(c.id, c.name)}</strong>
+                            <span style={{ color: 'var(--ink-muted)', marginLeft: 6 }}>· {c.capital}</span>
+                          </span>
+                          <span className="grade-pill" style={{ fontSize: '0.68rem', padding: '0.1rem 0.4rem' }}>
+                            {continentName(c.continent)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  className="btn-ocean"
+                  style={{ padding: '0.44rem 0.65rem', fontSize: '0.78rem', flexShrink: 0 }}
+                  onClick={handleRandomCountry}
+                  title={t('randomCountry')}
+                >
+                  <Dices size={15} />
+                </button>
+              </div>
+            )}
+
+            {/* Movie Search Bar */}
+            {mode === 'movies' && (
+              <div className="earth-search-row">
+                <div className="country-search-box" style={{ padding: '0.38rem 0.65rem' }}>
+                  <Clapperboard size={15} color="var(--terracotta)" />
+                  <input
+                    type="text"
+                    value={movieSearchQuery}
+                    onChange={(e) => setMovieSearchQuery(e.target.value)}
+                    placeholder={t('movieSearchPlaceholder')}
+                    aria-label={t('movieSearchPlaceholder')}
+                    style={{ fontSize: '0.82rem' }}
+                  />
+                  {movieSearchQuery && (
+                    <button className="clear-search-btn" onClick={() => setMovieSearchQuery('')} aria-label="Clear movie search">
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+                <button
+                  className="btn-ocean"
+                  style={{ padding: '0.44rem 0.65rem', fontSize: '0.78rem', flexShrink: 0 }}
+                  onClick={handleRandomMovie}
+                  title={t('randomMovie')}
+                >
+                  <Dices size={15} />
+                </button>
+              </div>
+            )}
+
+            {/* 3D Layers & Continents */}
+            <div className="earth-sidebar-section">
+              <div className="earth-mini-label">
+                <Layers size={12} /> {t('layerLabel')}
+              </div>
+              <div className="earth-chip-wrap">
+                {(
+                  [
+                    ['standard', t('layerStandard')],
+                    ['movies', t('layerMovies')],
+                    ['weather', t('layerWeather')],
+                    ['klima', t('layerKlima')],
+                    ['tektonik', t('layerTektonik')],
+                    ['gradnetz', t('layerGradnetz')]
+                  ] as [MapLayer, string][]
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={`city-chip ${layer === key ? 'active' : ''}`}
+                    style={{ padding: '0.24rem 0.56rem', fontSize: '0.73rem' }}
+                    onClick={() => setLayer(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {(mode === 'countries' || mode === 'movies') && (
+                <div className="earth-chip-wrap" style={{ marginTop: '0.45rem' }}>
+                  <button
+                    className="btn-outline"
+                    style={{
+                      padding: '0.2rem 0.48rem',
+                      fontSize: '0.71rem',
+                      background: continentFilter === 'Alle' ? 'var(--ocean-soft)' : undefined,
+                      borderColor: continentFilter === 'Alle' ? 'var(--ocean)' : undefined
+                    }}
+                    onClick={() => setContinentFilter('Alle')}
+                  >
+                    {t('allLabel')} ({mode === 'movies' ? MOVIE_LOCATIONS.length : ALL_COUNTRIES.length})
+                  </button>
+                  {CONTINENT_LIST.map((cont) => {
+                    const count =
+                      mode === 'movies'
+                        ? MOVIE_LOCATIONS.filter((m) => m.continent === cont).length
+                        : ALL_COUNTRIES.filter((c) => c.continent === cont).length;
+                    const active = continentFilter === cont;
+                    return (
+                      <button
+                        key={cont}
+                        className="btn-outline"
+                        style={{
+                          padding: '0.2rem 0.46rem',
+                          fontSize: '0.71rem',
+                          background: active ? 'var(--ocean-soft)' : undefined,
+                          borderColor: active ? CONTINENT_COLORS[cont] : undefined
+                        }}
+                        onClick={() => {
+                          setContinentFilter(cont);
+                          if (mode === 'movies') {
+                            const firstM = MOVIE_LOCATIONS.find((m) => m.continent === cont);
+                            if (firstM) flyToLocation(firstM.lat, firstM.lon, 3.2, 18, 0);
+                          } else {
+                            const first = ALL_COUNTRIES.find((c) => c.continent === cont);
+                            if (first) flyToLocation(first.lat, first.lon, 2.4, 0, 0);
+                          }
+                        }}
+                      >
+                        <span className="globe-pin-dot" style={{ background: CONTINENT_COLORS[cont] }} />
+                        {continentName(cont)} ({count})
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
 
-            <button className="btn-ocean" style={{ padding: '0.52rem 0.9rem', fontSize: '0.84rem' }} onClick={handleRandomCountry}>
-              <Dices size={16} /> {t('randomCountry')}
-            </button>
-          </div>
-        )}
-
-        {/* Movie Search Bar */}
-        {mode === 'movies' && (
-          <div className="country-search-bar-row">
-            <div className="country-search-box">
-              <Clapperboard size={16} color="var(--terracotta)" />
-              <input
-                type="text"
-                value={movieSearchQuery}
-                onChange={(e) => setMovieSearchQuery(e.target.value)}
-                placeholder={t('movieSearchPlaceholder')}
-                aria-label={t('movieSearchPlaceholder')}
-              />
-              {movieSearchQuery && (
-                <button className="clear-search-btn" onClick={() => setMovieSearchQuery('')} aria-label="Clear movie search">
-                  <X size={15} />
-                </button>
-              )}
-            </div>
-            <button className="btn-ocean" style={{ padding: '0.52rem 0.9rem', fontSize: '0.84rem' }} onClick={handleRandomMovie}>
-              <Dices size={16} /> {t('randomMovie')}
-            </button>
-          </div>
-        )}
-
-        {/* Layer Switcher + Continent Filter */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem', marginTop: '0.8rem', paddingTop: '0.8rem', borderTop: '1px dashed var(--parchment-border)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--ink-muted)' }}>
-              <Layers size={14} style={{ verticalAlign: 'middle', marginRight: 3 }} /> {t('layerLabel')}
-            </span>
-            {(
-              [
-                ['standard', t('layerStandard')],
-                ['movies', t('layerMovies')],
-                ['weather', t('layerWeather')],
-                ['klima', t('layerKlima')],
-                ['tektonik', t('layerTektonik')],
-                ['gradnetz', t('layerGradnetz')]
-              ] as [MapLayer, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                className={`city-chip ${layer === key ? 'active' : ''}`}
-                style={{ padding: '0.32rem 0.7rem', fontSize: '0.79rem' }}
-                onClick={() => setLayer(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {(mode === 'countries' || mode === 'movies') && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.32rem', flexWrap: 'wrap' }}>
-              <button
-                className="btn-outline"
-                style={{
-                  padding: '0.28rem 0.6rem',
-                  fontSize: '0.76rem',
-                  background: continentFilter === 'Alle' ? 'var(--ocean-soft)' : undefined,
-                  borderColor: continentFilter === 'Alle' ? 'var(--ocean)' : undefined
-                }}
-                onClick={() => setContinentFilter('Alle')}
-              >
-                {t('allLabel')} ({mode === 'movies' ? MOVIE_LOCATIONS.length : ALL_COUNTRIES.length})
-              </button>
-              {CONTINENT_LIST.map((cont) => {
-                const count =
-                  mode === 'movies'
-                    ? MOVIE_LOCATIONS.filter((m) => m.continent === cont).length
-                    : ALL_COUNTRIES.filter((c) => c.continent === cont).length;
-                const active = continentFilter === cont;
-                return (
-                  <button
-                    key={cont}
-                    className="btn-outline"
-                    style={{
-                      padding: '0.28rem 0.58rem',
-                      fontSize: '0.76rem',
-                      background: active ? 'var(--ocean-soft)' : undefined,
-                      borderColor: active ? CONTINENT_COLORS[cont] : undefined
-                    }}
-                    onClick={() => {
-                      setContinentFilter(cont);
-                      if (mode === 'movies') {
-                        const firstM = MOVIE_LOCATIONS.find((m) => m.continent === cont);
-                        if (firstM) flyToLocation(firstM.lat, firstM.lon, 3.6, 20, 0);
-                      } else {
-                        const first = ALL_COUNTRIES.find((c) => c.continent === cont);
-                        if (first) flyToLocation(first.lat, first.lon, 2.8, 0, 0);
-                      }
-                    }}
-                  >
-                    <span className="globe-pin-dot" style={{ background: CONTINENT_COLORS[cont] }} />
-                    {continentName(cont)} ({count})
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Main HD 3D Satellite Globe + Inspector Split */}
-      <div className="globe-layout">
-        <div className="globe-stage-card">
-          <div ref={mapContainerRef} className="globe-canvas-wrap maplibre-globe-wrap" />
-
-          {hoverText && <div className="globe-hover-pill">{hoverText}</div>}
-
-          <div className="globe-hud-top">
-            <span className="hud-desktop-hint">{t('hudDesktop')}</span>
-            <span className="hud-mobile-hint">{t('hudMobile')}</span>
-          </div>
-
-          {layer === 'weather' && (
-            <div className="weather-legend-pill">
-              <span style={{ color: '#38bdf8' }}>● ≤0°</span>
-              <span style={{ color: '#06b6d4' }}>● 10°</span>
-              <span style={{ color: '#22c55e' }}>● 20°</span>
-              <span style={{ color: '#f59e0b' }}>● 29°</span>
-              <span style={{ color: '#ef4444' }}>● 30°+</span>
-            </div>
-          )}
-
-          <div className="globe-hud-bottom">
-            <button
-              className={`hud-btn ${terrain3d ? 'active' : ''}`}
-              onClick={() => {
-                const next = !terrain3d;
-                setTerrain3d(next);
-                const map = mapRef.current;
-                if (map && next && map.getPitch() < 20) {
-                  map.easeTo({ pitch: 48, duration: 500 });
-                }
-              }}
-            >
-              <Mountain size={14} />
-              <span>{terrain3d ? t('btn3DTerrainOn') : t('btn3DTerrainOff')}</span>
-            </button>
-            <button
-              className={`hud-btn ${showBorders ? 'active' : ''}`}
-              onClick={() => setShowBorders((v) => !v)}
-            >
-              <MapIcon size={14} />
-              <span>{showBorders ? t('btnBordersOn') : t('btnBordersOff')}</span>
-            </button>
-            <button className="hud-btn" onClick={toggleTilt3D}>
-              <span>3D</span>
-              <span>{t('btnTilt3D')}</span>
-            </button>
-            <button className="hud-btn" onClick={() => zoomStep(1.2)} aria-label="Zoom In">
-              <ZoomIn size={15} />
-            </button>
-            <button className="hud-btn" onClick={() => zoomStep(-1.2)} aria-label="Zoom Out">
-              <ZoomOut size={15} />
-            </button>
-            <button className="hud-btn" onClick={resetToEurope}>
-              <RotateCcw size={14} /> {t('btnEurope')}
-            </button>
-          </div>
-        </div>
-
-        {/* Right Panel: Country Inspector OR Movie Inspector OR Highlights OR Search Mission */}
-        <div className="atlas-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            {/* Active Inspector Content directly inside the Left Sidebar */}
+            <div className="earth-inspector-body">
           {mode === 'countries' && (
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
@@ -1481,6 +1447,77 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
               </div>
             </>
           )}
+            </div>
+          </aside>
+        )}
+
+        {/* RIGHT FULL-VIEWPORT 3D EARTH GLOBE (shows whole Earth sphere immediately!) */}
+        <div className="earth-viewport globe-stage-card">
+          <div ref={mapContainerRef} className="globe-canvas-wrap maplibre-globe-wrap" />
+
+          {hoverText && <div className="globe-hover-pill">{hoverText}</div>}
+
+          <div className="earth-hud-top-row">
+            <button
+              className="hud-btn earth-sidebar-toggle"
+              onClick={() => setSidebarOpen((v) => !v)}
+              title={t('btnToggleSidebar')}
+            >
+              {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+              <span>{t('btnToggleSidebar')}</span>
+            </button>
+            <div className="globe-hud-top earth-hud-inline">
+              <span className="hud-desktop-hint">{t('hudDesktop')}</span>
+              <span className="hud-mobile-hint">{t('hudMobile')}</span>
+            </div>
+          </div>
+
+          {layer === 'weather' && (
+            <div className="weather-legend-pill">
+              <span style={{ color: '#38bdf8' }}>● ≤0°</span>
+              <span style={{ color: '#06b6d4' }}>● 10°</span>
+              <span style={{ color: '#22c55e' }}>● 20°</span>
+              <span style={{ color: '#f59e0b' }}>● 29°</span>
+              <span style={{ color: '#ef4444' }}>● 30°+</span>
+            </div>
+          )}
+
+          <div className="globe-hud-bottom">
+            <button
+              className={`hud-btn ${terrain3d ? 'active' : ''}`}
+              onClick={() => {
+                const next = !terrain3d;
+                setTerrain3d(next);
+                const map = mapRef.current;
+                if (map && next && map.getPitch() < 20) {
+                  map.easeTo({ pitch: 48, duration: 500 });
+                }
+              }}
+            >
+              <Mountain size={14} />
+              <span>{terrain3d ? t('btn3DTerrainOn') : t('btn3DTerrainOff')}</span>
+            </button>
+            <button
+              className={`hud-btn ${showBorders ? 'active' : ''}`}
+              onClick={() => setShowBorders((v) => !v)}
+            >
+              <MapIcon size={14} />
+              <span>{showBorders ? t('btnBordersOn') : t('btnBordersOff')}</span>
+            </button>
+            <button className="hud-btn" onClick={toggleTilt3D}>
+              <span>3D</span>
+              <span>{t('btnTilt3D')}</span>
+            </button>
+            <button className="hud-btn" onClick={() => zoomStep(1.2)} aria-label="Zoom In">
+              <ZoomIn size={15} />
+            </button>
+            <button className="hud-btn" onClick={() => zoomStep(-1.2)} aria-label="Zoom Out">
+              <ZoomOut size={15} />
+            </button>
+            <button className="hud-btn" onClick={resetToEurope}>
+              <RotateCcw size={14} /> {t('btnEurope')}
+            </button>
+          </div>
         </div>
       </div>
 
