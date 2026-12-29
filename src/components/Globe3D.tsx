@@ -1,23 +1,28 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+
+// Point MapLibre v6 explicitly to the self-contained worker served from /public
+maplibregl.setWorkerUrl('/maplibre-gl-worker.mjs');
 import {
   BookOpen,
   CheckCircle2,
-  Cloud,
+  Clapperboard,
   Compass,
   Dices,
+  ExternalLink,
+  Film,
   Globe,
   History,
   Landmark,
   Layers,
+  Map as MapIcon,
   MapPin,
-  Pause,
-  Play,
+  Mountain,
   RotateCcw,
   Search,
   Sparkles,
-  Tag,
+  Star,
   Thermometer,
   X,
   ZoomIn,
@@ -31,17 +36,19 @@ import {
   Continent,
   CountryEntry
 } from '../data/allCountries';
-import {
-  createGlobeOverlayTexture,
-  GlobeLayer,
-  loadRealEarthTextures
-} from '../utils/earthTextures';
+import { MOVIE_LOCATIONS, MovieLocation } from '../data/movieLocations';
 import {
   fetchGlobalWeatherHubs,
   GlobeWeatherHub,
   tempToColor,
   WEATHER_HUB_IDS
 } from '../utils/weatherApi';
+import {
+  buildGoogleEarthUrl,
+  CLIMATE_ZONES_GEOJSON,
+  GRATICULE_GEOJSON,
+  TECTONIC_PLATES_GEOJSON
+} from '../utils/globeGeoJson';
 import { useLang } from '../i18n/LanguageContext';
 import { getLocalizedCountryName, getWmoWeatherInfo } from '../i18n/translations';
 import { WeatherPanel } from './WeatherPanel';
@@ -52,66 +59,41 @@ interface Props {
   onOpenTopic: (topicId: string) => void;
 }
 
-type GlobeMode = 'countries' | 'highlights' | 'search';
-
-const GLOBE_RADIUS = 2.12;
-const LABEL_POOL_SIZE = 28;
-
-const PRIORITY_IDS = new Set([
-  'de', 'fr', 'gb', 'es', 'it', 'pl', 'se', 'no', 'is', 'gr', 'ru', 'ua', 'tr',
-  'us', 'ca', 'mx', 'br', 'ar', 'pe', 'cl', 'co',
-  'eg', 'za', 'ke', 'ng', 'ma', 'et', 'mg',
-  'cn', 'jp', 'in', 'id', 'th', 'sa', 'ir', 'kz', 'kr', 'vn',
-  'au', 'nz', 'fj'
-]);
-
-function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
-  const phi = ((lon + 180) * Math.PI) / 180;
-  const theta = ((90 - lat) * Math.PI) / 180;
-  return new THREE.Vector3(
-    -radius * Math.cos(phi) * Math.sin(theta),
-    radius * Math.cos(theta),
-    radius * Math.sin(phi) * Math.sin(theta)
-  );
-}
+type GlobeMode = 'countries' | 'movies' | 'highlights' | 'search';
+type MapLayer = 'standard' | 'movies' | 'weather' | 'klima' | 'tektonik' | 'gradnetz';
 
 function formatCoords(lat: number, lon: number) {
-  return `${Math.abs(Math.round(lat))}°${lat >= 0 ? 'N' : 'S'} / ${Math.abs(Math.round(lon))}°${lon >= 0 ? 'O' : 'W'}`;
+  return `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'} / ${Math.abs(lon).toFixed(1)}°${lon >= 0 ? 'O' : 'W'}`;
 }
 
 export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   const { lang, t, continentName, countryName } = useLang();
 
-  const mountRef = useRef<HTMLDivElement | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
-  const overlayMeshRef = useRef<THREE.Mesh | null>(null);
-  const cloudMeshRef = useRef<THREE.Mesh | null>(null);
-  const flyTargetRef = useRef<THREE.Vector3 | null>(null);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const [mapReady, setMapReady] = useState(false);
 
-  const countryHeadMeshRef = useRef<THREE.InstancedMesh | null>(null);
-  const countryHitMeshRef = useRef<THREE.InstancedMesh | null>(null);
-  const countryStemMeshRef = useRef<THREE.InstancedMesh | null>(null);
-  const highlightGroupRef = useRef<THREE.Group | null>(null);
-  const pulseRingRef = useRef<THREE.Mesh | null>(null);
-
-  const labelPoolRef = useRef<(HTMLButtonElement | null)[]>([]);
-  const labelItemIdRef = useRef<string[]>(Array(LABEL_POOL_SIZE).fill(''));
+  const selectedMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const movieMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const weatherMarkersRef = useRef<maplibregl.Marker[]>([]);
 
   const [mode, setMode] = useState<GlobeMode>('countries');
-  const [layer, setLayer] = useState<GlobeLayer>('standard');
-  const [showClouds, setShowClouds] = useState(true);
-  const [showLabels, setShowLabels] = useState(true);
-  const [autoSpin, setAutoSpin] = useState(true);
+  const [layer, setLayer] = useState<MapLayer>('standard');
+  const [showBorders, setShowBorders] = useState(true);
+  const [terrain3d, setTerrain3d] = useState(false);
 
   const [continentFilter, setContinentFilter] = useState<'Alle' | Continent>('Alle');
   const [searchQuery, setSearchQuery] = useState('');
+  const [movieSearchQuery, setMovieSearchQuery] = useState('');
+
   const [selectedCountry, setSelectedCountry] = useState<CountryEntry>(
     () => ALL_COUNTRIES.find((c) => c.id === 'de') ?? ALL_COUNTRIES[0]
   );
   const [visitedCountries, setVisitedCountries] = useState<string[]>(['de']);
 
-  // Live weather map hubs for 3D globe weather overlay
+  const [selectedMovie, setSelectedMovie] = useState<MovieLocation>(MOVIE_LOCATIONS[0]);
+  const [visitedMovies, setVisitedMovies] = useState<string[]>([MOVIE_LOCATIONS[0].id]);
+
   const [weatherHubs, setWeatherHubs] = useState<Record<string, GlobeWeatherHub>>({});
 
   const [selectedPlace, setSelectedPlace] = useState<GlobePlace>(GLOBE_PLACES[0]);
@@ -119,31 +101,19 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
   const [searchTargetIdx, setSearchTargetIdx] = useState(4);
   const [searchFound, setSearchFound] = useState<string[]>([]);
   const [searchFeedback, setSearchFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [hoverInfo, setHoverInfo] = useState<{ name: string; x: number; y: number } | null>(null);
+  const [hoverText, setHoverText] = useState<string | null>(null);
 
-  // Live refs for 60fps loop
-  const langRef = useRef(lang);
-  langRef.current = lang;
-  const layerRef = useRef(layer);
-  layerRef.current = layer;
-  const weatherHubsRef = useRef(weatherHubs);
-  weatherHubsRef.current = weatherHubs;
+  // Refs for fresh state inside MapLibre event handlers
   const modeRef = useRef(mode);
   modeRef.current = mode;
-  const autoSpinRef = useRef(autoSpin);
-  autoSpinRef.current = autoSpin;
-  const showLabelsRef = useRef(showLabels);
-  showLabelsRef.current = showLabels;
-  const continentRef = useRef(continentFilter);
-  continentRef.current = continentFilter;
-  const selectedCountryRef = useRef(selectedCountry);
-  selectedCountryRef.current = selectedCountry;
-  const selectedPlaceRef = useRef(selectedPlace);
-  selectedPlaceRef.current = selectedPlace;
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const weatherHubsRef = useRef(weatherHubs);
+  weatherHubsRef.current = weatherHubs;
   const searchTargetRef = useRef(GLOBE_PLACES[searchTargetIdx]);
   searchTargetRef.current = GLOBE_PLACES[searchTargetIdx];
 
-  // Fetch live global weather hubs once on mount for the 3D Live Weather layer!
+  // Fetch live global weather hubs once on mount for the 3D Live Weather layer
   useEffect(() => {
     const hubCountries = WEATHER_HUB_IDS.map((id) => ALL_COUNTRIES.find((c) => c.id === id)).filter(
       (c): c is CountryEntry => Boolean(c)
@@ -157,7 +127,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         setWeatherHubs(byId);
       })
       .catch(() => {
-        // silently ignore if offline
+        // Ignore gracefully if offline
       });
   }, []);
 
@@ -174,7 +144,21 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     );
   }, [continentFilter, lang]);
 
-  // Trilingual search (matches DE, RU, EN country names + capital!)
+  const filteredMovies = useMemo(() => {
+    const q = movieSearchQuery.trim().toLowerCase();
+    const base =
+      continentFilter === 'Alle'
+        ? MOVIE_LOCATIONS
+        : MOVIE_LOCATIONS.filter((m) => m.continent === continentFilter);
+    const searched = q
+      ? base.filter((m) => {
+          const allText = `${m.title.de} ${m.title.ru} ${m.title.en} ${m.locationName.de} ${m.locationName.ru} ${m.locationName.en} ${m.director} ${m.year}`.toLowerCase();
+          return allText.includes(q);
+        })
+      : base;
+    return [...searched].sort((a, b) => b.imdb - a.imdb || b.year - a.year);
+  }, [continentFilter, movieSearchQuery]);
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
@@ -187,730 +171,631 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     }).slice(0, 8);
   }, [searchQuery]);
 
-  const flyToLatLon = (lat: number, lon: number, targetDist = 3.55) => {
-    const dir = latLonToVec3(lat, lon, 1).normalize();
-    flyTargetRef.current = dir.multiplyScalar(targetDist);
-    setAutoSpin(false);
-  };
+  const flyToLocation = useCallback(
+    (lat: number, lon: number, zoom = 5.2, pitch = 0, bearing = 0) => {
+      const map = mapRef.current;
+      if (!map) return;
+      map.flyTo({
+        center: [lon, lat],
+        zoom,
+        pitch,
+        bearing,
+        duration: 1350,
+        essential: true
+      });
+    },
+    []
+  );
 
-  const handleSelectCountry = (country: CountryEntry, closeZoom = false) => {
-    setSelectedCountry(country);
-    setSearchQuery('');
-    const dist = closeZoom ? 2.74 : 3.45;
-    flyToLatLon(country.lat, country.lon, dist);
-    if (!visitedCountries.includes(country.id)) {
-      const nextCount = visitedCountries.length + 1;
-      setVisitedCountries((prev) => (prev.includes(country.id) ? prev : [...prev, country.id]));
-      if (nextCount === 3) {
-        onReward(25, '3 Länder & Hauptstädte auf dem 3D-Globus erkundet!', 'globus-kapitaen');
-      } else if (nextCount === 10) {
-        onReward(35, '10 Länder auf der ganzen Welt entdeckt!');
-      } else if (nextCount === 25) {
-        onReward(50, '25 Länder bereist – echter Weltentdecker!');
-      }
-    }
-  };
-
-  const handleSelectPlace = (place: GlobePlace, fly = true) => {
-    if (modeRef.current === 'search') {
-      const target = searchTargetRef.current;
-      if (place.id === target.id) {
-        setSelectedPlace(place);
-        if (fly) flyToLatLon(place.lat, place.lon, 4.1);
-        setSearchFeedback({
-          ok: true,
-          msg: `Volltreffer! Du hast ${place.name} (${place.region}) auf dem 3D-Globus gefunden!`
-        });
-        if (!searchFound.includes(place.id)) {
-          setSearchFound((prev) => (prev.includes(place.id) ? prev : [...prev, place.id]));
-          onReward(30, `3D-Globus-Suchspiel: ${place.name} entdeckt!`, 'globus-kapitaen');
-        }
+  const handleSelectCountry = useCallback(
+    (country: CountryEntry, closeZoom = false) => {
+      setSelectedCountry(country);
+      setSearchQuery('');
+      if (closeZoom) {
+        setTerrain3d(true);
+        flyToLocation(country.lat, country.lon, 9.2, 46, -12);
       } else {
-        setSearchFeedback({
-          ok: false,
-          msg: `Das war ${place.name} (${place.region}). Dreh den Globus weiter und versuch es nochmal!`
-        });
+        flyToLocation(country.lat, country.lon, 4.6, 12, 0);
       }
-      return;
-    }
+      setVisitedCountries((prev) => {
+        if (prev.includes(country.id)) return prev;
+        const nextCount = prev.length + 1;
+        if (nextCount === 3) {
+          queueMicrotask(() =>
+            onReward(25, '3 Länder & Hauptstädte auf dem 3D-Satelliten-Globus erkundet!', 'globus-kapitaen')
+          );
+        } else if (nextCount === 10) {
+          queueMicrotask(() => onReward(35, '10 Länder auf der ganzen Welt entdeckt!'));
+        } else if (nextCount === 25) {
+          queueMicrotask(() => onReward(50, '25 Länder bereist – echter Weltentdecker!'));
+        }
+        return [...prev, country.id];
+      });
+    },
+    [flyToLocation, onReward]
+  );
 
-    setSelectedPlace(place);
-    if (fly) flyToLatLon(place.lat, place.lon, 3.85);
-  };
+  const handleSelectMovie = useCallback(
+    (movie: MovieLocation, zoomClose = true) => {
+      setMode('movies');
+      setSelectedMovie(movie);
+      setTerrain3d(true);
+      const linkedCountry = ALL_COUNTRIES.find((c) => c.id === movie.countryIsoId);
+      if (linkedCountry) {
+        setSelectedCountry(linkedCountry);
+      }
+      flyToLocation(
+        movie.lat,
+        movie.lon,
+        zoomClose ? movie.focusZoom : Math.min(6.5, movie.focusZoom),
+        zoomClose ? 54 : 25,
+        zoomClose ? -18 : 0
+      );
+      setVisitedMovies((prev) => {
+        if (prev.includes(movie.id)) return prev;
+        const nextCount = prev.length + 1;
+        if (nextCount === 3) {
+          queueMicrotask(() =>
+            onReward(25, '3 Film-Drehorte (IMDb ≥ 8.0) auf dem 3D-Globus entdeckt!', 'globus-kapitaen')
+          );
+        }
+        return [...prev, movie.id];
+      });
+    },
+    [flyToLocation, onReward]
+  );
+
+  const handleSelectPlace = useCallback(
+    (place: GlobePlace, fly = true) => {
+      if (modeRef.current === 'search') {
+        const target = searchTargetRef.current;
+        if (place.id === target.id) {
+          setSelectedPlace(place);
+          if (fly) flyToLocation(place.lat, place.lon, 5.2, 24, 0);
+          setSearchFeedback({
+            ok: true,
+            msg: `Volltreffer! Du hast ${place.name} (${place.region}) auf dem 3D-Globus gefunden!`
+          });
+          setSearchFound((prev) => {
+            if (prev.includes(place.id)) return prev;
+            queueMicrotask(() =>
+              onReward(30, `3D-Globus-Suchspiel: ${place.name} entdeckt!`, 'globus-kapitaen')
+            );
+            return [...prev, place.id];
+          });
+        } else {
+          setSearchFeedback({
+            ok: false,
+            msg: `Das war ${place.name} (${place.region}). Dreh den Globus weiter und versuch es nochmal!`
+          });
+        }
+        return;
+      }
+
+      setSelectedPlace(place);
+      if (fly) flyToLocation(place.lat, place.lon, 5.8, 30, 0);
+    },
+    [flyToLocation, onReward]
+  );
 
   const handleSelectCountryRef = useRef(handleSelectCountry);
   handleSelectCountryRef.current = handleSelectCountry;
+  const handleSelectMovieRef = useRef(handleSelectMovie);
+  handleSelectMovieRef.current = handleSelectMovie;
   const handleSelectPlaceRef = useRef(handleSelectPlace);
   handleSelectPlaceRef.current = handleSelectPlace;
 
-  const countryVectors = useMemo(
-    () =>
-      ALL_COUNTRIES.map((c) => ({
-        country: c,
-        surface: latLonToVec3(c.lat, c.lon, GLOBE_RADIUS),
-        head: latLonToVec3(c.lat, c.lon, GLOBE_RADIUS + 0.068),
-        labelPos: latLonToVec3(c.lat, c.lon, GLOBE_RADIUS + 0.088),
-        normal: latLonToVec3(c.lat, c.lon, 1).normalize()
-      })),
-    []
+  // Build GeoJSON for all 196 countries
+  const countriesGeoJson = useMemo(() => {
+    const isWeather = layer === 'weather';
+    return {
+      type: 'FeatureCollection' as const,
+      features: ALL_COUNTRIES.filter(
+        (c) => continentFilter === 'Alle' || c.continent === continentFilter
+      ).map((c) => {
+        const hub = weatherHubs[c.id];
+        const color =
+          c.id === selectedCountry.id
+            ? '#fde047'
+            : isWeather && hub
+              ? tempToColor(hub.temperature)
+              : CONTINENT_COLORS[c.continent];
+        return {
+          type: 'Feature' as const,
+          properties: {
+            id: c.id,
+            name: c.name,
+            capital: c.capital,
+            color,
+            isSelected: c.id === selectedCountry.id ? 1 : 0,
+            hasHub: isWeather && hub ? 1 : 0
+          },
+          geometry: {
+            type: 'Point' as const,
+            coordinates: [c.lon, c.lat]
+          }
+        };
+      })
+    };
+  }, [continentFilter, layer, selectedCountry.id, weatherHubs]);
+
+  // Build GeoJSON for the 16 curriculum highlights
+  const highlightsGeoJson = useMemo(
+    () => ({
+      type: 'FeatureCollection' as const,
+      features: GLOBE_PLACES.map((p) => ({
+        type: 'Feature' as const,
+        properties: {
+          id: p.id,
+          name: p.name,
+          region: p.region,
+          color: mode === 'search' ? '#fbbf24' : p.pinColor,
+          isSelected: p.id === selectedPlace.id && mode === 'highlights' ? 1 : 0
+        },
+        geometry: {
+          type: 'Point' as const,
+          coordinates: [p.lon, p.lat]
+        }
+      }))
+    }),
+    [mode, selectedPlace.id]
   );
 
-  const highlightVectors = useMemo(
-    () =>
-      GLOBE_PLACES.map((p) => ({
-        place: p,
-        labelPos: latLonToVec3(p.lat, p.lon, GLOBE_RADIUS + 0.16),
-        normal: latLonToVec3(p.lat, p.lon, 1).normalize()
-      })),
-    []
-  );
-
-  // Build Photorealistic Three.js Globe Scene
+  // Initialize MapLibre GL JS v6 HD 3D Satellite Globe
   useEffect(() => {
-    const container = mountRef.current;
+    const container = mapContainerRef.current;
     if (!container) return;
 
-    const scene = new THREE.Scene();
+    const isNarrow = container.clientWidth < 520;
 
-    const width = container.clientWidth || 640;
-    const height = container.clientHeight || 520;
-    const isNarrow = width < 520;
-    const camera = new THREE.PerspectiveCamera(isNarrow ? 47 : 39, width / height, 0.05, 100);
-    camera.position.copy(latLonToVec3(46, 12, isNarrow ? 5.65 : 5.05));
-    cameraRef.current = camera;
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(width, height);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.24;
-    container.innerHTML = '';
-    container.appendChild(renderer.domElement);
-
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.065;
-    controls.enablePan = false;
-    controls.minDistance = 2.42;
-    controls.maxDistance = 8.4;
-    controls.zoomSpeed = 1.05;
-    controlsRef.current = controls;
-
-    controls.addEventListener('start', () => {
-      flyTargetRef.current = null;
-    });
-
-    scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x1e3a5f, 1.08));
-    const sunLight = new THREE.DirectionalLight(0xfffaf0, 2.35);
-    sunLight.position.set(7.5, 5.0, 7.5);
-    scene.add(sunLight);
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.72);
-    rimLight.position.set(-8, -2, -6);
-    scene.add(rimLight);
-
-    const starGeo = new THREE.BufferGeometry();
-    const starPos: number[] = [];
-    const starColors: number[] = [];
-    for (let i = 0; i < 900; i++) {
-      const r = 20 + Math.random() * 22;
-      const th = Math.random() * Math.PI * 2;
-      const ph = Math.acos(2 * Math.random() - 1);
-      starPos.push(r * Math.sin(ph) * Math.cos(th), r * Math.cos(ph), r * Math.sin(ph) * Math.sin(th));
-      const tint = Math.random();
-      if (tint > 0.8) starColors.push(0.8, 0.9, 1.0);
-      else if (tint < 0.15) starColors.push(1.0, 0.92, 0.75);
-      else starColors.push(1.0, 1.0, 1.0);
-    }
-    starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
-    starGeo.setAttribute('color', new THREE.Float32BufferAttribute(starColors, 3));
-    scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ size: 0.08, vertexColors: true, transparent: true, opacity: 0.82 })));
-
-    const { dayMap, normalMap, specularMap, cloudMap } = loadRealEarthTextures(maxAniso);
-
-    const earthGeo = new THREE.SphereGeometry(GLOBE_RADIUS, 96, 72);
-    const earthMat = new THREE.MeshPhongMaterial({
-      map: dayMap,
-      normalMap,
-      normalScale: new THREE.Vector2(1.2, 1.2),
-      specularMap,
-      specular: new THREE.Color(0x5cc4eb),
-      shininess: 32
-    });
-    scene.add(new THREE.Mesh(earthGeo, earthMat));
-
-    const overlayGeo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.004, 72, 54);
-    const overlayMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.94, depthWrite: false });
-    const overlayMesh = new THREE.Mesh(overlayGeo, overlayMat);
-    overlayMesh.visible = false;
-    scene.add(overlayMesh);
-    overlayMeshRef.current = overlayMesh;
-
-    const cloudGeo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.012, 72, 54);
-    const cloudMat = new THREE.MeshPhongMaterial({ map: cloudMap, transparent: true, opacity: 0.65, depthWrite: false });
-    const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
-    scene.add(cloudMesh);
-    cloudMeshRef.current = cloudMesh;
-
-    const innerAtmoGeo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.016, 72, 54);
-    const innerAtmoMat = new THREE.ShaderMaterial({
-      vertexShader: `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vNormal = normalize(normalMatrix * normal);
-          vViewDir = normalize(-mvPos.xyz);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          float rim = 1.0 - max(0.0, dot(vNormal, vViewDir));
-          float glow = pow(rim, 3.4);
-          gl_FragColor = vec4(0.36, 0.76, 1.0, glow * 0.76);
-        }
-      `,
-      blending: THREE.AdditiveBlending,
-      transparent: true,
-      depthWrite: false
-    });
-    scene.add(new THREE.Mesh(innerAtmoGeo, innerAtmoMat));
-
-    const outerAtmoGeo = new THREE.SphereGeometry(GLOBE_RADIUS * 1.11, 72, 54);
-    const outerAtmoMat = new THREE.ShaderMaterial({
-      vertexShader: `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vNormal = normalize(normalMatrix * normal);
-          vViewDir = normalize(-mvPos.xyz);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          float intensity = pow(max(0.0, 0.62 - dot(vNormal, -vViewDir)), 3.6);
-          gl_FragColor = vec4(0.24, 0.68, 1.0, intensity * 0.85);
-        }
-      `,
-      blending: THREE.AdditiveBlending,
-      side: THREE.BackSide,
-      transparent: true,
-      depthWrite: false
-    });
-    scene.add(new THREE.Mesh(outerAtmoGeo, outerAtmoMat));
-
-    const count = ALL_COUNTRIES.length;
-    const headGeo = new THREE.SphereGeometry(0.018, 12, 12);
-    const headMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0x333333,
-      emissiveIntensity: 0.55,
-      roughness: 0.25
-    });
-    const countryHeads = new THREE.InstancedMesh(headGeo, headMat, count);
-    countryHeads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    scene.add(countryHeads);
-    countryHeadMeshRef.current = countryHeads;
-
-    const stemGeo = new THREE.CylinderGeometry(0.004, 0.0025, 0.068, 6);
-    const stemMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
-    const countryStems = new THREE.InstancedMesh(stemGeo, stemMat, count);
-    countryStems.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    scene.add(countryStems);
-    countryStemMeshRef.current = countryStems;
-
-    const hitGeo = new THREE.SphereGeometry(0.065, 8, 8);
-    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
-    const countryHits = new THREE.InstancedMesh(hitGeo, hitMat, count);
-    countryHits.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    scene.add(countryHits);
-    countryHitMeshRef.current = countryHits;
-
-    const highlightGroup = new THREE.Group();
-    scene.add(highlightGroup);
-    highlightGroupRef.current = highlightGroup;
-
-    const ringGeo = new THREE.RingGeometry(0.036, 0.064, 32);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xfef08a,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.96
-    });
-    const pulseRing = new THREE.Mesh(ringGeo, ringMat);
-    scene.add(pulseRing);
-    pulseRingRef.current = pulseRing;
-
-    const raycaster = new THREE.Raycaster();
-    const pointer = new THREE.Vector2();
-    let downPos = { x: 0, y: 0 };
-
-    const raycastTarget = (clientX: number, clientY: number): { kind: 'country'; country: CountryEntry } | { kind: 'place'; place: GlobePlace } | null => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
-
-      if (modeRef.current === 'countries') {
-        const hits = raycaster.intersectObject(countryHits, false);
-        if (hits.length > 0 && hits[0].instanceId !== undefined) {
-          const c = ALL_COUNTRIES[hits[0].instanceId];
-          if (c && (continentRef.current === 'Alle' || c.continent === continentRef.current)) {
-            const camDir = camera.position.clone().normalize();
-            if (countryVectors[hits[0].instanceId].normal.dot(camDir) > 0.05) {
-              return { kind: 'country', country: c };
+    const map = new maplibregl.Map({
+      container,
+      center: [12, 46],
+      zoom: isNarrow ? 1.35 : 2.05,
+      minZoom: 0.9,
+      maxZoom: 17.5,
+      pitch: 0,
+      maxPitch: 75,
+      attributionControl: { compact: true },
+      style: {
+        version: 8,
+        projection: { type: 'globe' },
+        sky: {
+          'sky-color': '#0b2239',
+          'sky-horizon-blend': 0.55,
+          'horizon-color': '#38bdf8',
+          'horizon-fog-blend': 0.4,
+          'fog-color': '#1e3a5f',
+          'fog-ground-blend': 0.55
+        },
+        sources: {
+          'esri-satellite': {
+            type: 'raster',
+            tiles: [
+              'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+            ],
+            tileSize: 256,
+            maxzoom: 18,
+            attribution: 'Satellite © Esri · 3D Terrain AWS Terrarium'
+          },
+          'esri-labels': {
+            type: 'raster',
+            tiles: [
+              'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'
+            ],
+            tileSize: 256,
+            maxzoom: 17
+          },
+          'terrain-dem': {
+            type: 'raster-dem',
+            tiles: [
+              'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+            ],
+            encoding: 'terrarium',
+            tileSize: 256,
+            maxzoom: 15
+          },
+          'climate-zones': {
+            type: 'geojson',
+            data: CLIMATE_ZONES_GEOJSON
+          },
+          'tectonic-plates': {
+            type: 'geojson',
+            data: TECTONIC_PLATES_GEOJSON
+          },
+          graticule: {
+            type: 'geojson',
+            data: GRATICULE_GEOJSON
+          },
+          countries: {
+            type: 'geojson',
+            data: countriesGeoJson
+          },
+          highlights: {
+            type: 'geojson',
+            data: highlightsGeoJson
+          }
+        },
+        layers: [
+          {
+            id: 'satellite-base',
+            type: 'raster',
+            source: 'esri-satellite'
+          },
+          {
+            id: 'climate-fill',
+            type: 'fill',
+            source: 'climate-zones',
+            layout: { visibility: 'none' },
+            paint: {
+              'fill-color': ['get', 'fill'],
+              'fill-opacity': 0.32
+            }
+          },
+          {
+            id: 'graticule-lines',
+            type: 'line',
+            source: 'graticule',
+            layout: { visibility: 'none' },
+            paint: {
+              'line-color': [
+                'match',
+                ['get', 'kind'],
+                'equator',
+                '#ef4444',
+                'meridian0',
+                '#facc15',
+                'tropic',
+                '#fb923c',
+                'rgba(186, 230, 253, 0.55)'
+              ],
+              'line-width': [
+                'match',
+                ['get', 'kind'],
+                'equator',
+                2.8,
+                'meridian0',
+                2.4,
+                'tropic',
+                1.7,
+                1.0
+              ]
+            }
+          },
+          {
+            id: 'tectonic-glow',
+            type: 'line',
+            source: 'tectonic-plates',
+            layout: { visibility: 'none' },
+            paint: {
+              'line-color': '#f97316',
+              'line-width': 6,
+              'line-opacity': 0.45,
+              'line-blur': 3
+            }
+          },
+          {
+            id: 'tectonic-core',
+            type: 'line',
+            source: 'tectonic-plates',
+            layout: { visibility: 'none' },
+            paint: {
+              'line-color': '#fef08a',
+              'line-width': 2.2,
+              'line-dasharray': [2, 1.2]
+            }
+          },
+          {
+            id: 'reference-borders',
+            type: 'raster',
+            source: 'esri-labels',
+            paint: {
+              'raster-opacity': 0.92
+            }
+          },
+          {
+            id: 'countries-circle',
+            type: 'circle',
+            source: 'countries',
+            paint: {
+              'circle-radius': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                1.2,
+                ['case', ['==', ['get', 'isSelected'], 1], 8.5, ['==', ['get', 'hasHub'], 1], 6.5, 4.3],
+                6,
+                ['case', ['==', ['get', 'isSelected'], 1], 10, ['==', ['get', 'hasHub'], 1], 7.8, 6.2],
+                12,
+                ['case', ['==', ['get', 'isSelected'], 1], 11.5, ['==', ['get', 'hasHub'], 1], 9, 8]
+              ],
+              'circle-color': ['get', 'color'],
+              'circle-stroke-color': [
+                'case',
+                ['==', ['get', 'isSelected'], 1],
+                '#0f172a',
+                '#ffffff'
+              ],
+              'circle-stroke-width': [
+                'case',
+                ['==', ['get', 'isSelected'], 1],
+                2.6,
+                1.5
+              ],
+              'circle-opacity': 0.95
+            }
+          },
+          {
+            id: 'highlights-circle',
+            type: 'circle',
+            source: 'highlights',
+            layout: { visibility: 'none' },
+            paint: {
+              'circle-radius': [
+                'case',
+                ['==', ['get', 'isSelected'], 1],
+                10,
+                7.5
+              ],
+              'circle-color': ['get', 'color'],
+              'circle-stroke-color': '#ffffff',
+              'circle-stroke-width': 2.4
             }
           }
-        }
-        return null;
+        ]
       }
+    });
 
-      const hitTargets: THREE.Object3D[] = [];
-      highlightGroup.children.forEach((child) => {
-        if (child.visible) {
-          const hm = child.getObjectByName('hit');
-          if (hm) hitTargets.push(hm);
-        }
-      });
-      const hits = raycaster.intersectObjects(hitTargets, false);
-      if (hits.length > 0) {
-        const pid = hits[0].object.userData.placeId as string;
-        const p = GLOBE_PLACES.find((x) => x.id === pid);
-        if (p) return { kind: 'place', place: p };
+    map.on('load', () => {
+      try {
+        map.setProjection({ type: 'globe' });
+      } catch {
+        // Projection already set via style
       }
-      return null;
-    };
+      setMapReady(true);
+    });
 
-    const onPointerDown = (e: PointerEvent) => {
-      downPos = { x: e.clientX, y: e.clientY };
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 8) return;
-      const res = raycastTarget(e.clientX, e.clientY);
-      if (!res) return;
-      if (res.kind === 'country') {
-        handleSelectCountryRef.current(res.country, false);
-      } else {
-        handleSelectPlaceRef.current(res.place, true);
+    // Ignore intermittent third-party tile fetch errors without crashing, log real style errors
+    map.on('error', (ev: maplibregl.ErrorEvent) => {
+      const msg = ev?.error?.message ?? '';
+      if (msg && !msg.includes('Failed to fetch') && !msg.includes('AJAXError')) {
+        console.warn('[Globe3D MapLibre]', msg);
       }
-    };
+    });
 
-    const onPointerMove = (e: PointerEvent) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      const res = raycastTarget(e.clientX, e.clientY);
-      if (res) {
-        renderer.domElement.style.cursor = 'pointer';
-        let label = '';
-        if (res.kind === 'country') {
-          const locName = getLocalizedCountryName(res.country.id, res.country.name, langRef.current);
-          const hub = weatherHubsRef.current[res.country.id];
-          const wStr = hub
-            ? ` · ${getWmoWeatherInfo(hub.weatherCode, hub.isDay, langRef.current).icon} ${Math.round(hub.temperature)}°C`
-            : '';
-          label = `${locName} · ${res.country.capital}${wStr}`;
-        } else {
-          label = modeRef.current === 'search' ? '❓' : `${res.place.name} · ${res.place.region}`;
-        }
-        setHoverInfo({ name: label, x: e.clientX - rect.left, y: e.clientY - rect.top });
-      } else {
-        renderer.domElement.style.cursor = 'grab';
-        setHoverInfo(null);
+    // Country click & hover
+    map.on('click', 'countries-circle', (e: maplibregl.MapLayerMouseEvent) => {
+      const feat = e.features?.[0];
+      const id = feat?.properties?.id as string | undefined;
+      if (!id) return;
+      const found = ALL_COUNTRIES.find((c) => c.id === id);
+      if (found) {
+        handleSelectCountryRef.current(found, false);
       }
-    };
+    });
 
-    renderer.domElement.addEventListener('pointerdown', onPointerDown);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
-    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    map.on('mouseenter', 'countries-circle', (e: maplibregl.MapLayerMouseEvent) => {
+      map.getCanvas().style.cursor = 'pointer';
+      const feat = e.features?.[0];
+      const id = feat?.properties?.id as string | undefined;
+      if (!id) return;
+      const c = ALL_COUNTRIES.find((x) => x.id === id);
+      if (!c) return;
+      const locName = getLocalizedCountryName(c.id, c.name, langRef.current);
+      const hub = weatherHubsRef.current[c.id];
+      const wStr = hub
+        ? ` · ${getWmoWeatherInfo(hub.weatherCode, hub.isDay, langRef.current).icon} ${Math.round(hub.temperature)}°C`
+        : '';
+      setHoverText(`${locName} · ${c.capital.split(' (')[0]}${wStr}`);
+    });
 
-    const onResize = () => {
-      if (!container) return;
-      const w = container.clientWidth || 640;
-      const h = container.clientHeight || 520;
-      camera.fov = w < 520 ? 47 : 39;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    };
-    window.addEventListener('resize', onResize);
+    map.on('mouseleave', 'countries-circle', () => {
+      map.getCanvas().style.cursor = '';
+      setHoverText(null);
+    });
 
-    const projVec = new THREE.Vector3();
-    const camDir = new THREE.Vector3();
-    let animId = 0;
-    const clock = new THREE.Clock();
+    // Curriculum highlight click & hover
+    map.on('click', 'highlights-circle', (e: maplibregl.MapLayerMouseEvent) => {
+      const feat = e.features?.[0];
+      const id = feat?.properties?.id as string | undefined;
+      if (!id) return;
+      const found = GLOBE_PLACES.find((p) => p.id === id);
+      if (found) handleSelectPlaceRef.current(found, true);
+    });
 
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
-      const t = clock.getElapsedTime();
+    map.on('mouseenter', 'highlights-circle', (e: maplibregl.MapLayerMouseEvent) => {
+      map.getCanvas().style.cursor = 'pointer';
+      const feat = e.features?.[0];
+      const id = feat?.properties?.id as string | undefined;
+      const p = GLOBE_PLACES.find((x) => x.id === id);
+      if (!p) return;
+      setHoverText(modeRef.current === 'search' ? '❓' : `${p.name} · ${p.region}`);
+    });
 
-      cloudMesh.rotation.y = t * 0.011;
+    map.on('mouseleave', 'highlights-circle', () => {
+      map.getCanvas().style.cursor = '';
+      setHoverText(null);
+    });
 
-      if (flyTargetRef.current) {
-        camera.position.lerp(flyTargetRef.current, 0.09);
-        camera.position.setLength(
-          THREE.MathUtils.lerp(camera.position.length(), flyTargetRef.current.length(), 0.09)
-        );
-        if (camera.position.distanceTo(flyTargetRef.current) < 0.03) {
-          flyTargetRef.current = null;
-        }
-      } else if (autoSpinRef.current) {
-        const angle = 0.0016;
-        const x = camera.position.x;
-        const z = camera.position.z;
-        camera.position.x = x * Math.cos(angle) - z * Math.sin(angle);
-        camera.position.z = x * Math.sin(angle) + z * Math.cos(angle);
-      }
+    mapRef.current = map;
 
-      const right = new THREE.Vector3().crossVectors(camera.up, camera.position).normalize();
-      sunLight.position
-        .copy(camera.position)
-        .normalize()
-        .multiplyScalar(7.5)
-        .addScaledVector(right, -3.8)
-        .add(new THREE.Vector3(0, 2.8, 0));
-
-      const camDist = camera.position.length();
-      controls.rotateSpeed = THREE.MathUtils.clamp((camDist - 2.15) * 0.34, 0.14, 0.85);
-
-      if (pulseRingRef.current) {
-        const s = 1 + Math.sin(t * 4.5) * 0.3;
-        pulseRingRef.current.scale.set(s, s, s);
-      }
-
-      controls.update();
-      renderer.render(scene, camera);
-
-      // --- Smart 3D Label / Live Weather Badge Projection ---
-      const cw = container.clientWidth || 640;
-      const ch = container.clientHeight || 520;
-      camDir.copy(camera.position).normalize();
-      const isWeatherLayer = layerRef.current === 'weather';
-      const labelsEnabled = (showLabelsRef.current || isWeatherLayer) && modeRef.current !== 'search';
-
-      const placed: { x: number; y: number }[] = [];
-      const minDX = isWeatherLayer ? (cw < 500 ? 78 : 96) : (cw < 500 ? 64 : 80);
-      const minDY = cw < 500 ? 22 : 25;
-      let poolIdx = 0;
-
-      if (labelsEnabled) {
-        if (modeRef.current === 'countries') {
-          const activeCont = continentRef.current;
-          const selId = selectedCountryRef.current.id;
-          const isZoomedClose = camDist < 3.6;
-          const curLang = langRef.current;
-          const hubsMap = weatherHubsRef.current;
-
-          const candidates: { id: string; text: string; color: string; x: number; y: number; dot: number; score: number; isSel: boolean; isWeather: boolean }[] = [];
-
-          for (const item of countryVectors) {
-            const c = item.country;
-            if (activeCont !== 'Alle' && c.continent !== activeCont) continue;
-            const hub = hubsMap[c.id];
-            if (isWeatherLayer && !hub && c.id !== selId) continue;
-
-            const dot = item.normal.dot(camDir);
-            if (dot < 0.24) continue;
-
-            projVec.copy(item.labelPos).project(camera);
-            if (projVec.z > 1) continue;
-            const sx = (projVec.x * 0.5 + 0.5) * cw;
-            const sy = (-projVec.y * 0.5 + 0.5) * ch;
-            if (sx < 28 || sx > cw - 28 || sy < 44 || sy > ch - 52) continue;
-
-            const isSel = c.id === selId;
-            const locName = getLocalizedCountryName(c.id, c.name, curLang);
-            const isPriority = PRIORITY_IDS.has(c.id);
-
-            let text = locName;
-            let color = CONTINENT_COLORS[c.continent];
-            let weatherBadge = false;
-
-            if (isWeatherLayer && hub) {
-              const wInfo = getWmoWeatherInfo(hub.weatherCode, hub.isDay, curLang);
-              text = `${wInfo.icon} ${Math.round(hub.temperature)}° ${c.capital.split(' (')[0]}`;
-              color = tempToColor(hub.temperature);
-              weatherBadge = true;
-            }
-
-            const score = (isSel ? 100 : 0) + (weatherBadge ? 8 : 0) + (isPriority && !isZoomedClose ? 2.5 : 0) + dot * 3.0;
-            candidates.push({ id: c.id, text, color, x: sx, y: sy, dot, score, isSel, isWeather: weatherBadge });
-          }
-
-          candidates.sort((a, b) => b.score - a.score);
-
-          for (const cand of candidates) {
-            if (poolIdx >= LABEL_POOL_SIZE) break;
-            if (!cand.isSel) {
-              let collides = false;
-              for (const p of placed) {
-                if (Math.abs(cand.x - p.x) < minDX && Math.abs(cand.y - p.y) < minDY) {
-                  collides = true;
-                  break;
-                }
-              }
-              if (collides) continue;
-            }
-            placed.push({ x: cand.x, y: cand.y });
-            const el = labelPoolRef.current[poolIdx];
-            if (el) {
-              labelItemIdRef.current[poolIdx] = `c:${cand.id}`;
-              el.style.transform = `translate3d(${cand.x.toFixed(1)}px, ${(cand.y - 10).toFixed(1)}px, 0) translate(-50%, -100%)`;
-              el.style.opacity = String(Math.min(1, (cand.dot - 0.24) * 4));
-              el.style.pointerEvents = 'auto';
-              el.className = `globe-pin-label ${cand.isSel ? 'selected' : ''} ${cand.isWeather ? 'weather-badge-pin' : ''}`;
-              const dotSpan = el.firstElementChild as HTMLElement | null;
-              const txtSpan = el.lastElementChild as HTMLElement | null;
-              if (dotSpan) dotSpan.style.background = cand.color;
-              if (txtSpan && txtSpan.textContent !== cand.text) txtSpan.textContent = cand.text;
-            }
-            poolIdx++;
-          }
-        } else {
-          const selId = selectedPlaceRef.current.id;
-          for (const item of highlightVectors) {
-            if (poolIdx >= LABEL_POOL_SIZE) break;
-            const dot = item.normal.dot(camDir);
-            if (dot < 0.22) continue;
-            projVec.copy(item.labelPos).project(camera);
-            const sx = (projVec.x * 0.5 + 0.5) * cw;
-            const sy = (-projVec.y * 0.5 + 0.5) * ch;
-            const isSel = item.place.id === selId;
-            const el = labelPoolRef.current[poolIdx];
-            if (el) {
-              labelItemIdRef.current[poolIdx] = `p:${item.place.id}`;
-              el.style.transform = `translate3d(${sx.toFixed(1)}px, ${(sy - 12).toFixed(1)}px, 0) translate(-50%, -100%)`;
-              el.style.opacity = String(Math.min(1, (dot - 0.22) * 3.5));
-              el.style.pointerEvents = 'auto';
-              el.className = `globe-pin-label ${isSel ? 'selected' : ''}`;
-              const dotSpan = el.firstElementChild as HTMLElement | null;
-              const txtSpan = el.lastElementChild as HTMLElement | null;
-              const shortName = item.place.name.split(' &')[0].split(' (')[0];
-              if (dotSpan) dotSpan.style.background = item.place.pinColor;
-              if (txtSpan && txtSpan.textContent !== shortName) txtSpan.textContent = shortName;
-            }
-            poolIdx++;
-          }
-        }
-      }
-
-      for (let i = poolIdx; i < LABEL_POOL_SIZE; i++) {
-        const el = labelPoolRef.current[i];
-        if (el) {
-          el.style.opacity = '0';
-          el.style.pointerEvents = 'none';
-        }
-      }
-    };
-    animate();
+    const handleResize = () => map.resize();
+    window.addEventListener('resize', handleResize);
+    const resizeObserver = new ResizeObserver(() => map.resize());
+    resizeObserver.observe(container);
 
     return () => {
-      cancelAnimationFrame(animId);
-      window.removeEventListener('resize', onResize);
-      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
-      renderer.domElement.removeEventListener('pointermove', onPointerMove);
-      controls.dispose();
-      dayMap.dispose();
-      normalMap.dispose();
-      specularMap.dispose();
-      cloudMap.dispose();
-      earthGeo.dispose();
-      earthMat.dispose();
-      overlayGeo.dispose();
-      overlayMat.dispose();
-      cloudGeo.dispose();
-      cloudMat.dispose();
-      innerAtmoGeo.dispose();
-      innerAtmoMat.dispose();
-      outerAtmoGeo.dispose();
-      outerAtmoMat.dispose();
-      headGeo.dispose();
-      headMat.dispose();
-      stemGeo.dispose();
-      stemMat.dispose();
-      hitGeo.dispose();
-      hitMat.dispose();
-      renderer.dispose();
+      resizeObserver.disconnect();
+      window.removeEventListener('resize', handleResize);
+      selectedMarkerRef.current?.remove();
+      selectedMarkerRef.current = null;
+      movieMarkersRef.current.forEach((m) => m.remove());
+      movieMarkersRef.current = [];
+      weatherMarkersRef.current.forEach((m) => m.remove());
+      weatherMarkersRef.current = [];
+      map.remove();
+      mapRef.current = null;
+      setMapReady(false);
     };
-  }, [countryVectors, highlightVectors]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // Update transparent educational overlay sphere
+  // Update GeoJSON data sources when selection/filter/weather changes
   useEffect(() => {
-    const mesh = overlayMeshRef.current;
-    if (!mesh) return;
-    const mat = mesh.material as THREE.MeshBasicMaterial;
-    const oldTex = mat.map;
-    const nextTex = createGlobeOverlayTexture(layer);
-    if (nextTex) {
-      mat.map = nextTex;
-      mat.needsUpdate = true;
-      mesh.visible = true;
-    } else {
-      mat.map = null;
-      mat.needsUpdate = true;
-      mesh.visible = false;
-    }
-    if (oldTex) oldTex.dispose();
-  }, [layer]);
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const cSrc = map.getSource('countries') as maplibregl.GeoJSONSource | undefined;
+    if (cSrc) cSrc.setData(countriesGeoJson);
+    const hSrc = map.getSource('highlights') as maplibregl.GeoJSONSource | undefined;
+    if (hSrc) hSrc.setData(highlightsGeoJson);
+  }, [mapReady, countriesGeoJson, highlightsGeoJson]);
 
-  // Toggle clouds visibility (keep clouds ON during both Satellite & Live Weather!)
+  // Toggle map layers & 3D terrain
   useEffect(() => {
-    if (cloudMeshRef.current) {
-      cloudMeshRef.current.visible = showClouds && (layer === 'standard' || layer === 'weather');
-    }
-  }, [showClouds, layer]);
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
 
-  // Update 196 InstancedMesh country pins (temperature-colored in Live Weather layer!)
-  useEffect(() => {
-    const heads = countryHeadMeshRef.current;
-    const stems = countryStemMeshRef.current;
-    const hits = countryHitMeshRef.current;
-    const hlGroup = highlightGroupRef.current;
-    const ring = pulseRingRef.current;
-
-    const isCountries = mode === 'countries';
-    const isWeatherLayer = layer === 'weather';
-
-    if (heads && stems && hits) {
-      heads.visible = isCountries;
-      stems.visible = isCountries;
-      hits.visible = isCountries;
-
-      if (isCountries) {
-        const dummy = new THREE.Object3D();
-        const up = new THREE.Vector3(0, 1, 0);
-        const col = new THREE.Color();
-
-        countryVectors.forEach((item, idx) => {
-          const visible = continentFilter === 'Alle' || item.country.continent === continentFilter;
-          const isSel = item.country.id === selectedCountry.id;
-          const hub = weatherHubs[item.country.id];
-
-          if (!visible) {
-            dummy.position.set(0, 0, 0);
-            dummy.scale.set(0, 0, 0);
-            dummy.updateMatrix();
-            heads.setMatrixAt(idx, dummy.matrix);
-            stems.setMatrixAt(idx, dummy.matrix);
-            hits.setMatrixAt(idx, dummy.matrix);
-            return;
-          }
-
-          dummy.position.copy(item.head);
-          dummy.quaternion.identity();
-          const sc = isSel ? 1.55 : isWeatherLayer && hub ? 1.35 : 1.0;
-          dummy.scale.set(sc, sc, sc);
-          dummy.updateMatrix();
-          heads.setMatrixAt(idx, dummy.matrix);
-
-          if (isSel) {
-            col.set('#fef08a');
-          } else if (isWeatherLayer && hub) {
-            col.set(tempToColor(hub.temperature));
-          } else {
-            col.set(CONTINENT_COLORS[item.country.continent]);
-          }
-          heads.setColorAt(idx, col);
-
-          dummy.position.copy(item.normal.clone().multiplyScalar(GLOBE_RADIUS + 0.034));
-          dummy.quaternion.setFromUnitVectors(up, item.normal);
-          dummy.scale.set(1, isSel ? 1.3 : 1, 1);
-          dummy.updateMatrix();
-          stems.setMatrixAt(idx, dummy.matrix);
-
-          dummy.position.copy(item.head);
-          dummy.quaternion.identity();
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          hits.setMatrixAt(idx, dummy.matrix);
-        });
-
-        heads.instanceMatrix.needsUpdate = true;
-        if (heads.instanceColor) heads.instanceColor.needsUpdate = true;
-        stems.instanceMatrix.needsUpdate = true;
-        hits.instanceMatrix.needsUpdate = true;
+    const setVis = (id: string, visible: boolean) => {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
       }
-    }
+    };
 
-    if (hlGroup) {
-      hlGroup.visible = !isCountries;
-      while (hlGroup.children.length > 0) {
-        hlGroup.remove(hlGroup.children[0]);
-      }
-      if (!isCountries) {
-        GLOBE_PLACES.forEach((place) => {
-          const pinContainer = new THREE.Group();
-          const surfacePos = latLonToVec3(place.lat, place.lon, GLOBE_RADIUS);
-          const normal = surfacePos.clone().normalize();
-          const headPos = normal.clone().multiplyScalar(GLOBE_RADIUS + 0.14);
-          const isSelected = selectedPlace.id === place.id && mode === 'highlights';
-          const colorHex = mode === 'search' ? '#fbbf24' : place.pinColor;
+    setVis('reference-borders', showBorders);
+    setVis('climate-fill', layer === 'klima');
+    setVis('tectonic-glow', layer === 'tektonik');
+    setVis('tectonic-core', layer === 'tektonik');
+    setVis('graticule-lines', layer === 'gradnetz' || layer === 'klima');
 
-          const stem = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.008, 0.005, 0.14, 10),
-            new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.4 })
-          );
-          stem.position.copy(normal.clone().multiplyScalar(GLOBE_RADIUS + 0.07));
-          stem.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
-          pinContainer.add(stem);
+    const showCountriesDots = mode === 'countries';
+    const showHighlightDots = mode === 'highlights' || mode === 'search';
+    setVis('countries-circle', showCountriesDots);
+    setVis('highlights-circle', showHighlightDots);
 
-          const head = new THREE.Mesh(
-            new THREE.SphereGeometry(isSelected ? 0.052 : 0.04, 16, 16),
-            new THREE.MeshStandardMaterial({
-              color: new THREE.Color(colorHex),
-              emissive: new THREE.Color(colorHex),
-              emissiveIntensity: isSelected ? 0.85 : 0.45,
-              roughness: 0.2
-            })
-          );
-          head.position.copy(headPos);
-          pinContainer.add(head);
-
-          const hit = new THREE.Mesh(
-            new THREE.SphereGeometry(0.14, 10, 10),
-            new THREE.MeshBasicMaterial({ visible: false })
-          );
-          hit.name = 'hit';
-          hit.position.copy(headPos);
-          hit.userData = { placeId: place.id };
-          pinContainer.add(hit);
-
-          hlGroup.add(pinContainer);
-        });
-      }
-    }
-
-    if (ring) {
-      if (mode === 'search') {
-        ring.visible = false;
+    try {
+      if (terrain3d) {
+        map.setTerrain({ source: 'terrain-dem', exaggeration: 1.5 });
       } else {
-        const lat = isCountries ? selectedCountry.lat : selectedPlace.lat;
-        const lon = isCountries ? selectedCountry.lon : selectedPlace.lon;
-        const pos = latLonToVec3(lat, lon, GLOBE_RADIUS + 0.018);
-        const normal = pos.clone().normalize();
-        ring.visible = true;
-        ring.position.copy(pos);
-        ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+        map.setTerrain(null);
       }
+    } catch {
+      // Ignore if terrain source not yet loaded
     }
-  }, [mode, layer, continentFilter, selectedCountry, selectedPlace, countryVectors, weatherHubs]);
+  }, [mapReady, mode, layer, showBorders, terrain3d]);
 
-  const zoomCamera = (factor: number) => {
-    const cam = cameraRef.current;
-    if (!cam) return;
-    cam.position.setLength(THREE.MathUtils.clamp(cam.position.length() * factor, 2.42, 8.4));
+  // Manage clickable Movie Filming Location HTML markers (visible in Movies mode OR Movies layer!)
+  useEffect(() => {
+    const map = mapRef.current;
+    movieMarkersRef.current.forEach((m) => m.remove());
+    movieMarkersRef.current = [];
+    if (!map || !mapReady) return;
+
+    const showMovies = mode === 'movies' || layer === 'movies';
+    if (!showMovies) return;
+
+    const list =
+      continentFilter === 'Alle'
+        ? MOVIE_LOCATIONS
+        : MOVIE_LOCATIONS.filter((m) => m.continent === continentFilter);
+
+    list.forEach((movie) => {
+      const isSelected = mode === 'movies' && selectedMovie.id === movie.id;
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = `movie-map-marker ${isSelected ? 'selected' : ''}`;
+      el.title = `${movie.title[lang]} (${movie.year}) · IMDb ${movie.imdb.toFixed(1)}`;
+      el.innerHTML = `<span class="movie-marker-icon">🎬</span><span class="movie-marker-score">${movie.imdb.toFixed(1)}</span>`;
+
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        handleSelectMovieRef.current(movie, true);
+      });
+      el.addEventListener('mouseenter', () => {
+        setHoverText(
+          `🎬 ${movie.title[lang]} (${movie.year}) · ★ ${movie.imdb.toFixed(1)} · ${movie.locationName[lang]}`
+        );
+      });
+      el.addEventListener('mouseleave', () => setHoverText(null));
+
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([movie.lon, movie.lat])
+        .addTo(map);
+      movieMarkersRef.current.push(marker);
+    });
+  }, [mapReady, mode, layer, continentFilter, selectedMovie.id, lang]);
+
+  // Manage Live Weather Hub Markers when layer === 'weather'
+  useEffect(() => {
+    const map = mapRef.current;
+    weatherMarkersRef.current.forEach((m) => m.remove());
+    weatherMarkersRef.current = [];
+    if (!map || !mapReady || layer !== 'weather') return;
+
+    Object.values(weatherHubs).forEach((hub) => {
+      const c = ALL_COUNTRIES.find((x) => x.id === hub.countryId);
+      if (!c) return;
+      if (continentFilter !== 'Alle' && c.continent !== continentFilter) return;
+
+      const wInfo = getWmoWeatherInfo(hub.weatherCode, hub.isDay, lang);
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'weather-map-marker';
+      el.style.borderColor = tempToColor(hub.temperature);
+      el.innerHTML = `<span>${wInfo.icon}</span><strong>${Math.round(hub.temperature)}°</strong><span class="weather-marker-city">${c.capital.split(' (')[0]}</span>`;
+
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        setMode('countries');
+        handleSelectCountryRef.current(c, false);
+      });
+
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([c.lon, c.lat])
+        .addTo(map);
+      weatherMarkersRef.current.push(marker);
+    });
+  }, [mapReady, layer, weatherHubs, continentFilter, lang]);
+
+  // Active Pulsing Selection Pin (for selected Country or Curriculum Place)
+  useEffect(() => {
+    const map = mapRef.current;
+    selectedMarkerRef.current?.remove();
+    selectedMarkerRef.current = null;
+    if (!map || !mapReady || mode === 'search' || mode === 'movies') return;
+
+    const lat = mode === 'countries' ? selectedCountry.lat : selectedPlace.lat;
+    const lon = mode === 'countries' ? selectedCountry.lon : selectedPlace.lon;
+    const label =
+      mode === 'countries'
+        ? countryName(selectedCountry.id, selectedCountry.name)
+        : selectedPlace.name.split(' &')[0];
+
+    const el = document.createElement('div');
+    el.className = 'selected-globe-pin';
+    el.innerHTML = `<span class="selected-pin-badge">${label}</span><span class="selected-pin-pulse"></span>`;
+
+    selectedMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+      .setLngLat([lon, lat])
+      .addTo(map);
+  }, [mapReady, mode, selectedCountry, selectedPlace, countryName]);
+
+  const zoomStep = (delta: number) => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.easeTo({ zoom: Math.max(0.9, Math.min(17.5, map.getZoom() + delta)), duration: 350 });
+  };
+
+  const toggleTilt3D = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const nextPitch = map.getPitch() > 25 ? 0 : 54;
+    if (nextPitch > 0) setTerrain3d(true);
+    map.easeTo({ pitch: nextPitch, duration: 550 });
   };
 
   const resetToEurope = () => {
-    flyToLatLon(48, 12, 4.9);
+    setTerrain3d(false);
+    flyToLocation(46, 12, 2.2, 0, 0);
   };
 
   const handleRandomCountry = () => {
@@ -919,18 +804,10 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     handleSelectCountry(pick, true);
   };
 
-  const handlePoolLabelClick = (idx: number) => {
-    const token = labelItemIdRef.current[idx];
-    if (!token) return;
-    if (token.startsWith('c:')) {
-      const id = token.slice(2);
-      const found = ALL_COUNTRIES.find((c) => c.id === id);
-      if (found) handleSelectCountry(found, false);
-    } else if (token.startsWith('p:')) {
-      const id = token.slice(2);
-      const found = GLOBE_PLACES.find((p) => p.id === id);
-      if (found) handleSelectPlace(found, true);
-    }
+  const handleRandomMovie = () => {
+    const pool = filteredMovies.length > 0 ? filteredMovies : MOVIE_LOCATIONS;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    handleSelectMovie(pick, true);
   };
 
   const currentQuestAnswer = questAnswers[selectedPlace.id];
@@ -945,25 +822,40 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
     }
   };
 
-  // Weather target follows active selection (selected country OR selected highlight!)
+  // Weather target follows active selection (Country, Movie Filming Spot, or Highlight!)
   const weatherTarget =
-    mode === 'countries'
+    mode === 'movies'
       ? {
-          isoId: selectedCountry.id,
-          nameDe: selectedCountry.name,
-          capital: selectedCountry.capital.split(' (')[0],
-          climateZone: selectedCountry.climateZone,
-          lat: selectedCountry.lat,
-          lon: selectedCountry.lon
+          isoId: selectedMovie.countryIsoId,
+          nameDe: selectedMovie.title[lang],
+          capital: selectedMovie.locationName[lang].split(',')[0],
+          climateZone:
+            ALL_COUNTRIES.find((c) => c.id === selectedMovie.countryIsoId)?.climateZone ??
+            'Globaler Drehort',
+          lat: selectedMovie.lat,
+          lon: selectedMovie.lon
         }
-      : {
-          isoId: 'de',
-          nameDe: selectedPlace.region,
-          capital: selectedPlace.name.split(' &')[0],
-          climateZone: selectedPlace.climateZone,
-          lat: selectedPlace.lat,
-          lon: selectedPlace.lon
-        };
+      : mode === 'countries'
+        ? {
+            isoId: selectedCountry.id,
+            nameDe: selectedCountry.name,
+            capital: selectedCountry.capital.split(' (')[0],
+            climateZone: selectedCountry.climateZone,
+            lat: selectedCountry.lat,
+            lon: selectedCountry.lon
+          }
+        : {
+            isoId: 'de',
+            nameDe: selectedPlace.region,
+            capital: selectedPlace.name.split(' &')[0],
+            climateZone: selectedPlace.climateZone,
+            lat: selectedPlace.lat,
+            lon: selectedPlace.lon
+          };
+
+  const movieCountryEntry =
+    ALL_COUNTRIES.find((c) => c.id === selectedMovie.countryIsoId) ?? selectedCountry;
+  const assistantCountry = mode === 'movies' ? movieCountryEntry : selectedCountry;
 
   return (
     <div style={{ display: 'grid', gap: '1.25rem' }}>
@@ -971,11 +863,11 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
       <div className="atlas-card" style={{ padding: '1rem 1.25rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.85rem' }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Globe size={20} color="var(--ocean)" />
-              <h2 style={{ fontSize: '1.42rem' }}>{t('globeHeading', { count: ALL_COUNTRIES.length })}</h2>
+              <h2 style={{ fontSize: '1.38rem' }}>{t('globeHeading', { count: ALL_COUNTRIES.length })}</h2>
             </div>
-            <p style={{ margin: '0.2rem 0 0', color: 'var(--ink-soft)', fontSize: '0.88rem' }}>
+            <p style={{ margin: '0.2rem 0 0', color: 'var(--ink-soft)', fontSize: '0.87rem' }}>
               {t('globeSub')}
             </p>
           </div>
@@ -983,7 +875,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <button
               className={`subtab-btn ${mode === 'countries' ? 'active' : ''}`}
-              style={{ padding: '0.48rem 0.85rem', fontSize: '0.84rem' }}
+              style={{ padding: '0.48rem 0.82rem', fontSize: '0.83rem' }}
               onClick={() => {
                 setMode('countries');
                 setSearchFeedback(null);
@@ -992,8 +884,19 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
               <Globe size={15} /> {t('modeCountries', { count: ALL_COUNTRIES.length })} ({visitedCountries.length})
             </button>
             <button
+              className={`subtab-btn ${mode === 'movies' ? 'active' : ''} movie-mode-tab`}
+              style={{ padding: '0.48rem 0.85rem', fontSize: '0.83rem' }}
+              onClick={() => {
+                setMode('movies');
+                setSearchFeedback(null);
+                handleSelectMovie(selectedMovie, true);
+              }}
+            >
+              <Film size={15} /> {t('modeMovies')} ({MOVIE_LOCATIONS.length})
+            </button>
+            <button
               className={`subtab-btn ${mode === 'highlights' ? 'active' : ''}`}
-              style={{ padding: '0.48rem 0.85rem', fontSize: '0.84rem' }}
+              style={{ padding: '0.48rem 0.82rem', fontSize: '0.83rem' }}
               onClick={() => {
                 setMode('highlights');
                 setSearchFeedback(null);
@@ -1003,11 +906,10 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             </button>
             <button
               className={`subtab-btn ${mode === 'search' ? 'active' : ''}`}
-              style={{ padding: '0.48rem 0.85rem', fontSize: '0.84rem' }}
+              style={{ padding: '0.48rem 0.82rem', fontSize: '0.83rem' }}
               onClick={() => {
                 setMode('search');
                 setSearchFeedback(null);
-                setAutoSpin(false);
               }}
             >
               <Search size={15} /> {t('modeSearch')} ({searchFound.length})
@@ -1015,7 +917,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           </div>
         </div>
 
-        {/* Trilingual Search Input + Random button */}
+        {/* Trilingual Country Search Bar */}
         {mode === 'countries' && (
           <div className="country-search-bar-row">
             <div className="country-search-box">
@@ -1061,7 +963,31 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           </div>
         )}
 
-        {/* Layer Switcher (with NEW Live Weather 3D layer!) + Continent Filter */}
+        {/* Movie Search Bar */}
+        {mode === 'movies' && (
+          <div className="country-search-bar-row">
+            <div className="country-search-box">
+              <Clapperboard size={16} color="var(--terracotta)" />
+              <input
+                type="text"
+                value={movieSearchQuery}
+                onChange={(e) => setMovieSearchQuery(e.target.value)}
+                placeholder={t('movieSearchPlaceholder')}
+                aria-label={t('movieSearchPlaceholder')}
+              />
+              {movieSearchQuery && (
+                <button className="clear-search-btn" onClick={() => setMovieSearchQuery('')} aria-label="Clear movie search">
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+            <button className="btn-ocean" style={{ padding: '0.52rem 0.9rem', fontSize: '0.84rem' }} onClick={handleRandomMovie}>
+              <Dices size={16} /> {t('randomMovie')}
+            </button>
+          </div>
+        )}
+
+        {/* Layer Switcher + Continent Filter */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem', marginTop: '0.8rem', paddingTop: '0.8rem', borderTop: '1px dashed var(--parchment-border)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--ink-muted)' }}>
@@ -1070,11 +996,12 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             {(
               [
                 ['standard', t('layerStandard')],
+                ['movies', t('layerMovies')],
                 ['weather', t('layerWeather')],
                 ['klima', t('layerKlima')],
                 ['tektonik', t('layerTektonik')],
                 ['gradnetz', t('layerGradnetz')]
-              ] as [GlobeLayer, string][]
+              ] as [MapLayer, string][]
             ).map(([key, label]) => (
               <button
                 key={key}
@@ -1087,7 +1014,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
             ))}
           </div>
 
-          {mode === 'countries' && (
+          {(mode === 'countries' || mode === 'movies') && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.32rem', flexWrap: 'wrap' }}>
               <button
                 className="btn-outline"
@@ -1099,10 +1026,13 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 }}
                 onClick={() => setContinentFilter('Alle')}
               >
-                {t('allLabel')} ({ALL_COUNTRIES.length})
+                {t('allLabel')} ({mode === 'movies' ? MOVIE_LOCATIONS.length : ALL_COUNTRIES.length})
               </button>
               {CONTINENT_LIST.map((cont) => {
-                const count = ALL_COUNTRIES.filter((c) => c.continent === cont).length;
+                const count =
+                  mode === 'movies'
+                    ? MOVIE_LOCATIONS.filter((m) => m.continent === cont).length
+                    : ALL_COUNTRIES.filter((c) => c.continent === cont).length;
                 const active = continentFilter === cont;
                 return (
                   <button
@@ -1116,8 +1046,13 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                     }}
                     onClick={() => {
                       setContinentFilter(cont);
-                      const first = ALL_COUNTRIES.find((c) => c.continent === cont);
-                      if (first) flyToLatLon(first.lat, first.lon, 4.7);
+                      if (mode === 'movies') {
+                        const firstM = MOVIE_LOCATIONS.find((m) => m.continent === cont);
+                        if (firstM) flyToLocation(firstM.lat, firstM.lon, 3.6, 20, 0);
+                      } else {
+                        const first = ALL_COUNTRIES.find((c) => c.continent === cont);
+                        if (first) flyToLocation(first.lat, first.lon, 2.8, 0, 0);
+                      }
                     }}
                   >
                     <span className="globe-pin-dot" style={{ background: CONTINENT_COLORS[cont] }} />
@@ -1130,44 +1065,18 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
         </div>
       </div>
 
-      {/* Main 3D Stage + Inspector Split */}
+      {/* Main HD 3D Satellite Globe + Inspector Split */}
       <div className="globe-layout">
         <div className="globe-stage-card">
-          <div ref={mountRef} className="globe-canvas-wrap" />
+          <div ref={mapContainerRef} className="globe-canvas-wrap maplibre-globe-wrap" />
 
-          {/* Smart 3D Labels & Live Weather Badges */}
-          <div className="globe-labels-layer">
-            {Array.from({ length: LABEL_POOL_SIZE }).map((_, idx) => (
-              <button
-                key={idx}
-                ref={(el) => {
-                  labelPoolRef.current[idx] = el;
-                }}
-                className="globe-pin-label"
-                style={{ opacity: 0, pointerEvents: 'none' }}
-                onClick={() => handlePoolLabelClick(idx)}
-              >
-                <span className="globe-pin-dot" />
-                <span />
-              </button>
-            ))}
-          </div>
-
-          {hoverInfo && (
-            <div
-              className="globe-tooltip"
-              style={{ left: Math.min(hoverInfo.x + 14, 380), top: Math.max(12, hoverInfo.y - 36) }}
-            >
-              {hoverInfo.name}
-            </div>
-          )}
+          {hoverText && <div className="globe-hover-pill">{hoverText}</div>}
 
           <div className="globe-hud-top">
             <span className="hud-desktop-hint">{t('hudDesktop')}</span>
             <span className="hud-mobile-hint">{t('hudMobile')}</span>
           </div>
 
-          {/* Temperature Legend when Live Weather Layer is active */}
           {layer === 'weather' && (
             <div className="weather-legend-pill">
               <span style={{ color: '#38bdf8' }}>● ≤0°</span>
@@ -1179,24 +1088,35 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           )}
 
           <div className="globe-hud-bottom">
-            <button className="hud-btn" onClick={() => setAutoSpin((v) => !v)}>
-              {autoSpin ? <Pause size={14} /> : <Play size={14} />}
-              <span>{autoSpin ? t('btnStop') : t('btnSpin')}</span>
+            <button
+              className={`hud-btn ${terrain3d ? 'active' : ''}`}
+              onClick={() => {
+                const next = !terrain3d;
+                setTerrain3d(next);
+                const map = mapRef.current;
+                if (map && next && map.getPitch() < 20) {
+                  map.easeTo({ pitch: 48, duration: 500 });
+                }
+              }}
+            >
+              <Mountain size={14} />
+              <span>{terrain3d ? t('btn3DTerrainOn') : t('btn3DTerrainOff')}</span>
             </button>
-            <button className="hud-btn" onClick={() => setShowClouds((v) => !v)}>
-              <Cloud size={14} />
-              <span>{showClouds ? t('btnCloudsOn') : t('btnCloudsOff')}</span>
+            <button
+              className={`hud-btn ${showBorders ? 'active' : ''}`}
+              onClick={() => setShowBorders((v) => !v)}
+            >
+              <MapIcon size={14} />
+              <span>{showBorders ? t('btnBordersOn') : t('btnBordersOff')}</span>
             </button>
-            {mode !== 'search' && (
-              <button className="hud-btn" onClick={() => setShowLabels((v) => !v)}>
-                <Tag size={14} />
-                <span>{showLabels ? t('btnNamesOn') : t('btnNamesOff')}</span>
-              </button>
-            )}
-            <button className="hud-btn" onClick={() => zoomCamera(0.8)} aria-label="Zoom In">
+            <button className="hud-btn" onClick={toggleTilt3D}>
+              <span>3D</span>
+              <span>{t('btnTilt3D')}</span>
+            </button>
+            <button className="hud-btn" onClick={() => zoomStep(1.2)} aria-label="Zoom In">
               <ZoomIn size={15} />
             </button>
-            <button className="hud-btn" onClick={() => zoomCamera(1.22)} aria-label="Zoom Out">
+            <button className="hud-btn" onClick={() => zoomStep(-1.2)} aria-label="Zoom Out">
               <ZoomOut size={15} />
             </button>
             <button className="hud-btn" onClick={resetToEurope}>
@@ -1205,7 +1125,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           </div>
         </div>
 
-        {/* Right Panel: Country Inspector OR Highlights OR Search Mission */}
+        {/* Right Panel: Country Inspector OR Movie Inspector OR Highlights OR Search Mission */}
         <div className="atlas-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
           {mode === 'countries' && (
             <>
@@ -1227,7 +1147,10 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 <button
                   className="btn-ocean"
                   style={{ padding: '0.42rem 0.72rem', fontSize: '0.78rem', flexShrink: 0 }}
-                  onClick={() => flyToLatLon(selectedCountry.lat, selectedCountry.lon, 2.74)}
+                  onClick={() => {
+                    setTerrain3d(true);
+                    flyToLocation(selectedCountry.lat, selectedCountry.lon, 11.5, 52, -15);
+                  }}
                 >
                   <ZoomIn size={14} /> {t('btnZoomClose')}
                 </button>
@@ -1299,6 +1222,18 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 <p style={{ margin: 0, fontSize: '0.89rem', color: '#422006' }}>{selectedCountry.historyFact}</p>
               </div>
 
+              {/* Direct Free Google Earth Web Deep-Link */}
+              <a
+                href={buildGoogleEarthUrl(selectedCountry.lat, selectedCountry.lon, 28000, 45)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="google-earth-btn"
+              >
+                <Globe size={15} />
+                <span>{t('openGoogleEarth')} ({selectedCountry.capital.split(' (')[0]})</span>
+                <ExternalLink size={14} />
+              </a>
+
               <div style={{ display: 'flex', gap: '0.5rem', marginTop: 'auto', flexWrap: 'wrap' }}>
                 <button className="btn-outline" style={{ flex: 1, justifyContent: 'center', fontSize: '0.82rem' }} onClick={handleRandomCountry}>
                   <Dices size={15} /> {t('nextRandomCountry')}
@@ -1310,6 +1245,109 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 >
                   <BookOpen size={15} /> {t('openMatchingChapter')}
                 </button>
+              </div>
+            </>
+          )}
+
+          {/* MOVIE FILMING LOCATION INSPECTOR (IMDb >= 8.0, Year >= 2000) */}
+          {mode === 'movies' && (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <span className="imdb-badge">
+                    <Star size={13} fill="#1e293b" /> IMDb {selectedMovie.imdb.toFixed(1)}
+                  </span>
+                  <span className="grade-pill">{selectedMovie.year}</span>
+                  <span className="done-pill">{t('movieRuleBadge')}</span>
+                </div>
+                <button
+                  className="btn-ocean"
+                  style={{ padding: '0.38rem 0.68rem', fontSize: '0.78rem' }}
+                  onClick={() => handleSelectMovie(selectedMovie, true)}
+                >
+                  <ZoomIn size={14} /> {t('movieZoomCta')}
+                </button>
+              </div>
+
+              <div>
+                <h3 style={{ fontSize: '1.42rem', margin: 0 }}>{selectedMovie.title[lang]}</h3>
+                <div style={{ fontSize: '0.8rem', color: 'var(--ink-soft)', marginTop: '0.2rem', fontWeight: 600 }}>
+                  {t('movieDirectorLabel')}: <strong>{selectedMovie.director}</strong> · {continentName(selectedMovie.continent)}
+                </div>
+              </div>
+
+              {/* Filming Location Banner */}
+              <div
+                style={{
+                  background: 'linear-gradient(135deg, #1e293b 0%, #0f4c5c 100%)',
+                  color: '#fffdf8',
+                  borderRadius: '14px',
+                  padding: '0.88rem 1rem',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '0.71rem', fontWeight: 800, color: '#fde047', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    <MapPin size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                    {t('movieLocationTitle')}
+                  </div>
+                  <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.08rem', fontWeight: 800, marginTop: '0.12rem' }}>
+                    {selectedMovie.locationName[lang]}
+                  </div>
+                </div>
+                <span className="mono" style={{ fontSize: '0.74rem', background: 'rgba(255,255,255,0.14)', padding: '0.22rem 0.55rem', borderRadius: '999px' }}>
+                  {formatCoords(selectedMovie.lat, selectedMovie.lon)}
+                </span>
+              </div>
+
+              {/* Brief Plot Summary */}
+              <div
+                style={{
+                  background: 'var(--parchment-bg)',
+                  border: '1.5px solid var(--parchment-border)',
+                  borderRadius: '13px',
+                  padding: '0.85rem 1rem'
+                }}
+              >
+                <div style={{ fontSize: '0.76rem', fontWeight: 800, color: 'var(--ocean-dark)', textTransform: 'uppercase', marginBottom: '0.28rem' }}>
+                  <Film size={13} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                  {t('moviePlotTitle')}
+                </div>
+                <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--ink)' }}>{selectedMovie.plot[lang]}</p>
+              </div>
+
+              {/* Real Filming History */}
+              <div className="merke-box" style={{ margin: 0, padding: '0.88rem 1rem' }}>
+                <div className="merke-title" style={{ fontSize: '0.9rem', marginBottom: '0.28rem' }}>
+                  <Clapperboard size={16} />
+                  {t('movieFilmingTitle')}
+                </div>
+                <p style={{ margin: 0, fontSize: '0.89rem', color: '#422006' }}>{selectedMovie.filmingHistory[lang]}</p>
+              </div>
+
+              {/* Google Earth Direct Link to the Filming Spot */}
+              <a
+                href={buildGoogleEarthUrl(selectedMovie.lat, selectedMovie.lon, 3500, 55)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="google-earth-btn"
+              >
+                <Globe size={15} />
+                <span>{t('openGoogleEarth')} ({selectedMovie.locationName[lang].split(',')[0]})</span>
+                <ExternalLink size={14} />
+              </a>
+
+              <div style={{ display: 'flex', gap: '0.5rem', marginTop: 'auto', flexWrap: 'wrap' }}>
+                <button className="btn-outline" style={{ flex: 1, justifyContent: 'center', fontSize: '0.82rem' }} onClick={handleRandomMovie}>
+                  <Dices size={15} /> {t('randomMovie')}
+                </button>
+                <span className="done-pill" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  🎬 {visitedMovies.length} / {MOVIE_LOCATIONS.length}
+                </span>
               </div>
             </>
           )}
@@ -1379,6 +1417,17 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 )}
               </div>
 
+              <a
+                href={buildGoogleEarthUrl(selectedPlace.lat, selectedPlace.lon, 25000, 48)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="google-earth-btn"
+              >
+                <Globe size={15} />
+                <span>{t('openGoogleEarth')}</span>
+                <ExternalLink size={14} />
+              </a>
+
               <button className="btn-outline" style={{ justifyContent: 'center', marginTop: 'auto' }} onClick={() => onOpenTopic(selectedPlace.linkedTopicId)}>
                 <BookOpen size={15} /> {t('openMatchingChapter')} →
               </button>
@@ -1423,7 +1472,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                   className="btn-outline"
                   onClick={() => {
                     const target = GLOBE_PLACES[searchTargetIdx];
-                    flyToLatLon(target.lat, target.lon, 4.1);
+                    flyToLocation(target.lat, target.lon, 4.8, 22, 0);
                     setSearchFeedback({ ok: true, msg: `Kamera fliegt zu ${target.name} – klicke auf den Pin vor dir!` });
                   }}
                 >
@@ -1434,6 +1483,46 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           )}
         </div>
       </div>
+
+      {/* Movie Cards Explorer Strip (shown prominently in Movies mode AND quick preview in other modes!) */}
+      {mode === 'movies' && (
+        <div className="atlas-card" style={{ padding: '1rem 1.2rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+            <div style={{ fontSize: '0.86rem', fontWeight: 800, color: 'var(--ink)' }}>
+              🎬 {t('movieListHeading', { count: filteredMovies.length })} – {t('movieListHint')}
+            </div>
+            <span className="imdb-badge">★ IMDb 8.0 – 9.0 · 2000–2024</span>
+          </div>
+
+          <div className="movie-cards-grid">
+            {filteredMovies.map((movie) => {
+              const active = movie.id === selectedMovie.id;
+              return (
+                <button
+                  key={movie.id}
+                  className={`movie-mini-card ${active ? 'active' : ''}`}
+                  onClick={() => handleSelectMovie(movie, true)}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                    <span className="imdb-badge" style={{ fontSize: '0.68rem', padding: '0.12rem 0.42rem' }}>
+                      ★ {movie.imdb.toFixed(1)}
+                    </span>
+                    <span className="mono" style={{ fontSize: '0.72rem', fontWeight: 700, opacity: 0.78 }}>
+                      {movie.year}
+                    </span>
+                  </div>
+                  <div style={{ fontWeight: 800, fontSize: '0.86rem', marginTop: '0.32rem', lineHeight: 1.25 }}>
+                    {movie.title[lang]}
+                  </div>
+                  <div style={{ fontSize: '0.74rem', opacity: 0.82, marginTop: '0.2rem' }}>
+                    📍 {movie.locationName[lang]}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* DEDICATED LIVE WEATHER & 5-DAY FORECAST BLOCK */}
       <WeatherPanel
@@ -1452,13 +1541,13 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
 
       {/* FREE GUARDED AI COUNTRY & CONTINENT FACT ASSISTANT */}
       <GeoFactAssistant
-        countryIsoId={selectedCountry.id}
-        countryNameDe={selectedCountry.name}
-        capitalName={selectedCountry.capital.split(' (')[0]}
-        continentDe={selectedCountry.continent}
-        climateZone={selectedCountry.climateZone}
-        capitalFact={selectedCountry.capitalFact}
-        historyFact={selectedCountry.historyFact}
+        countryIsoId={assistantCountry.id}
+        countryNameDe={assistantCountry.name}
+        capitalName={assistantCountry.capital.split(' (')[0]}
+        continentDe={assistantCountry.continent}
+        climateZone={assistantCountry.climateZone}
+        capitalFact={assistantCountry.capitalFact}
+        historyFact={assistantCountry.historyFact}
       />
 
       {/* Scrollable A–Z Country Explorer Ribbon */}
