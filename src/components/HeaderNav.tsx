@@ -11,67 +11,65 @@ interface Props {
   badgeCount: number;
 }
 
+const NAV_ITEMS: { id: PageView; label: string; shortLabel: string; icon: React.ReactNode }[] = [
+  { id: 'globus', label: '3D-Globus', shortLabel: 'Globus', icon: <Globe size={17} /> },
+  { id: 'lab3d', label: '3D-Labor', shortLabel: '3D-Labor', icon: <Flame size={17} /> },
+  { id: 'tabellen', label: 'Tabellen', shortLabel: 'Tabellen', icon: <Table2 size={17} /> },
+  { id: 'methoden', label: 'Methoden', shortLabel: 'Methoden', icon: <Wrench size={17} /> },
+  { id: 'spiele', label: 'Spiele', shortLabel: 'Spiele', icon: <Gamepad2 size={17} /> },
+  { id: 'themen', label: 'Atlas', shortLabel: 'Atlas', icon: <BookOpen size={17} /> }
+];
+
 export const HeaderNav: React.FC<Props> = ({ activePage, onNavigate, xp, badgeCount }) => {
   const rank = getExplorerRank(xp);
 
   return (
-    <header className="atlas-header">
-      <div className="atlas-header-inner">
-        <button className="brand-btn" onClick={() => onNavigate('globus')}>
-          <div className="brand-emblem">
-            <Compass size={21} />
-          </div>
-          <div>
-            <span className="brand-title">GeoAtlas 6/7</span>
-            <span className="brand-sub">3D-Entdecker-Spiel · Gymnasium</span>
-          </div>
-        </button>
+    <>
+      <header className="atlas-header">
+        <div className="atlas-header-inner">
+          <button className="brand-btn" onClick={() => onNavigate('globus')}>
+            <div className="brand-emblem">
+              <Compass size={21} />
+            </div>
+            <div>
+              <span className="brand-title">GeoAtlas 6/7</span>
+              <span className="brand-sub">3D-Entdecker-Spiel · Gymnasium</span>
+            </div>
+          </button>
 
-        <nav className="nav-pills" aria-label="Hauptnavigation">
-          <button
-            className={`nav-pill ${activePage === 'globus' ? 'active' : ''}`}
-            onClick={() => onNavigate('globus')}
-          >
-            <Globe size={15} /> 3D-Globus
-          </button>
-          <button
-            className={`nav-pill ${activePage === 'lab3d' ? 'active' : ''}`}
-            onClick={() => onNavigate('lab3d')}
-          >
-            <Flame size={15} /> 3D-Labor
-          </button>
-          <button
-            className={`nav-pill ${activePage === 'tabellen' ? 'active' : ''}`}
-            onClick={() => onNavigate('tabellen')}
-          >
-            <Table2 size={15} /> Tabellen
-          </button>
-          <button
-            className={`nav-pill ${activePage === 'methoden' ? 'active' : ''}`}
-            onClick={() => onNavigate('methoden')}
-          >
-            <Wrench size={15} /> Methoden
-          </button>
-          <button
-            className={`nav-pill ${activePage === 'spiele' ? 'active' : ''}`}
-            onClick={() => onNavigate('spiele')}
-          >
-            <Gamepad2 size={15} /> Spiele
-          </button>
-          <button
-            className={`nav-pill ${activePage === 'themen' ? 'active' : ''}`}
-            onClick={() => onNavigate('themen')}
-          >
-            <BookOpen size={15} /> Atlas
-          </button>
-        </nav>
+          <nav className="nav-pills desktop-nav" aria-label="Hauptnavigation">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                className={`nav-pill ${activePage === item.id ? 'active' : ''}`}
+                onClick={() => onNavigate(item.id)}
+              >
+                {item.icon} {item.label}
+              </button>
+            ))}
+          </nav>
 
-        <button className="xp-pill" onClick={() => onNavigate('pass')} title="Forscherpass öffnen">
-          <Award size={15} />
-          <span className="rank-label">{rank.title}</span>
-          <span className="xp-badge-count">{xp} XP · {badgeCount}★</span>
-        </button>
-      </div>
-    </header>
+          <button className="xp-pill" onClick={() => onNavigate('pass')} title="Forscherpass öffnen">
+            <Award size={15} />
+            <span className="rank-label">{rank.title}</span>
+            <span className="xp-badge-count">{xp} XP · {badgeCount}★</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Native-style Bottom Tab Navigation for Mobile & Small Tablets */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
+        {NAV_ITEMS.map((item) => (
+          <button
+            key={item.id}
+            className={`mobile-nav-btn ${activePage === item.id ? 'active' : ''}`}
+            onClick={() => onNavigate(item.id)}
+          >
+            {item.icon}
+            <span>{item.shortLabel}</span>
+          </button>
+        ))}
+      </nav>
+    </>
   );
 };

@@ -220,9 +220,10 @@ export const VolcanoEarth3D: React.FC<Props> = ({ onReward }) => {
     const scene = new THREE.Scene();
     const width = container.clientWidth || 640;
     const height = container.clientHeight || 470;
+    const isNarrow = width < 520;
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
-    camera.position.set(0.3, 3.35, 7.6);
+    const camera = new THREE.PerspectiveCamera(isNarrow ? 50 : 42, width / height, 0.1, 100);
+    camera.position.set(0.3, 3.35, isNarrow ? 8.6 : 7.6);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -590,6 +591,7 @@ export const VolcanoEarth3D: React.FC<Props> = ({ onReward }) => {
       if (!container) return;
       const w = container.clientWidth || 640;
       const h = container.clientHeight || 470;
+      camera.fov = w < 520 ? 50 : 42;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -787,7 +789,7 @@ export const VolcanoEarth3D: React.FC<Props> = ({ onReward }) => {
       <div className="globe-layout">
         {/* 3D Interactive Stage */}
         <div className="globe-stage-card" style={{ background: 'radial-gradient(circle at 50% 35%, #23283d 0%, #0d121d 100%)' }}>
-          <div ref={mountRef} className="globe-canvas-wrap" style={{ height: '470px' }} />
+          <div ref={mountRef} className="globe-canvas-wrap lab-canvas-wrap" />
 
           <div className="globe-hud-top">
             <span>🖱️ Ziehen = 360° drehen · Scrollen = Zoom · {sceneMode === 'volcano' && pressure >= 78 && volcanoType === 'schicht' && erupting ? '⚡ Vulkanblitze aktiv!' : 'Echtzeit-3D'}</span>

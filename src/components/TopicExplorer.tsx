@@ -82,7 +82,7 @@ export const TopicExplorer: React.FC<Props> = ({
       </div>
 
       {/* Main Topic Sheet */}
-      <article className="atlas-card" style={{ padding: '1.75rem' }}>
+      <article className="atlas-card topic-sheet">
         <div
           style={{
             display: 'flex',

@@ -145,8 +145,9 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
 
     const width = container.clientWidth || 640;
     const height = container.clientHeight || 520;
-    const camera = new THREE.PerspectiveCamera(39, width / height, 0.1, 100);
-    camera.position.copy(latLonToVec3(45, 11, 5.15));
+    const isNarrow = width < 520;
+    const camera = new THREE.PerspectiveCamera(isNarrow ? 47 : 39, width / height, 0.1, 100);
+    camera.position.copy(latLonToVec3(45, 11, isNarrow ? 5.65 : 5.15));
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
@@ -380,6 +381,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
       if (!container) return;
       const w = container.clientWidth || 640;
       const h = container.clientHeight || 520;
+      camera.fov = w < 520 ? 47 : 39;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -721,7 +723,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
       {/* Main 3D Stage + Inspector Split */}
       <div className="globe-layout">
         <div className="globe-stage-card">
-          <div ref={mountRef} className="globe-canvas-wrap" style={{ height: '520px' }} />
+          <div ref={mountRef} className="globe-canvas-wrap" />
 
           {/* Crisp 3D-Projected Floating City Labels */}
           <div className="globe-labels-layer">
@@ -753,7 +755,8 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
           )}
 
           <div className="globe-hud-top">
-            <span>🖱️ Ziehen = 360° drehen · Scrollen = Zoom · Stadt anklicken</span>
+            <span className="hud-desktop-hint">🖱️ Ziehen = 360° drehen · Scrollen = Zoom · Stadt anklicken</span>
+            <span className="hud-mobile-hint">👆 Ziehen = 360° · 2 Finger = Zoom · Pin tippen</span>
           </div>
 
           <div className="globe-hud-bottom">
@@ -854,7 +857,7 @@ export const Globe3D: React.FC<Props> = ({ onReward, onOpenTopic }) => {
                 </span>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem' }}>
+              <div className="globe-kpi-3">
                 <div className="kpi-tile" style={{ padding: '0.55rem 0.65rem' }}>
                   <div className="kpi-label">Ø Temp.</div>
                   <div className="kpi-value" style={{ fontSize: '0.95rem', color: '#c84b31' }}>{selectedPlace.avgTemp}</div>

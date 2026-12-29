@@ -78,9 +78,10 @@ export const Seasons3D: React.FC<Props> = ({ onReward }) => {
     const scene = new THREE.Scene();
     const width = container.clientWidth || 640;
     const height = container.clientHeight || 430;
+    const isNarrow = width < 520;
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
-    camera.position.set(0, 5.2, 8.2);
+    const camera = new THREE.PerspectiveCamera(isNarrow ? 52 : 42, width / height, 0.1, 100);
+    camera.position.set(0, 5.2, isNarrow ? 10.2 : 8.2);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -182,6 +183,7 @@ export const Seasons3D: React.FC<Props> = ({ onReward }) => {
       if (!container) return;
       const w = container.clientWidth || 640;
       const h = container.clientHeight || 430;
+      camera.fov = w < 520 ? 52 : 42;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -243,7 +245,7 @@ export const Seasons3D: React.FC<Props> = ({ onReward }) => {
 
       <div className="globe-layout">
         <div className="globe-stage-card" style={{ background: 'radial-gradient(circle at 50% 45%, #162238 0%, #090d16 100%)' }}>
-          <div ref={mountRef} className="globe-canvas-wrap" style={{ height: '430px' }} />
+          <div ref={mountRef} className="globe-canvas-wrap lab-canvas-wrap" />
 
           <div className="globe-hud-top">
             <span>🔴 Roter Punkt = Nordpol · Rote Linie = Äquator · Ziehen zum Drehen</span>
